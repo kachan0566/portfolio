@@ -11,6 +11,9 @@
 | 1.0.1 | 2026-12-02 | 図を各節の本文直前へ移す |
 | 1.0.2 | 2026-12-02 | 本体の戻り `kind`、POSTの項目名、GET（`create`） |
 | 1.0.3 | 2026-12-02 | 入荷GETと失敗文、決まり役の戻り、一覧検索、開始後の付随リスト、一覧の入荷予定日とメモ |
+| 1.0.4 | 2026-12-10 | 糸増減の重複制約を見直し、開始ごと・糸ごとの消費記録と既存の糸入荷の重複防止を両立 |
+| 1.0.5 | 2026-12-10 | 入口の可否を決まり役の判定1つにし、発注詳細と開始画面GETがそれを使う |
+| 1.0.6 | 2026-12-10 | キャンセル済みを生産開始の対象外とし、開始画面を開けないときの共通エラーを明記 |
 
 ---
 
@@ -37,15 +40,21 @@
 
 ## ①シーケンス（外部設計どおり）
 
-画面を開くときの流れは次の図である。印はここで発行する。DBにはまだ書かない。
+画面を開くときの流れは次の図である。入口の可否は決まり役を見る。可のときだけ印を発行する。DBにはまだ書かない。
 
 ```mermaid
 sequenceDiagram
   actor 利用者
   participant 窓口 as GreigeProductionStartController
+  participant 決まり as GreigeProductionProgress
   利用者->>窓口: GET 生産開始登録（発注配下）
-  窓口->>窓口: UUID を発行
-  窓口-->>利用者: 画面（request_id を hidden）
+  窓口->>決まり: canOpenStart
+  alt 否
+    窓口-->>利用者: 発注詳細へ戻す（共通エラーを表示）
+  else 可
+    窓口->>窓口: UUID を発行
+    窓口-->>利用者: 画面（request_id を hidden）
+  end
 ```
 
 登録ボタンを押したあとの流れは次の図である。止める順は発注 → 糸マスタ（id順）→ 引当（糸id順）である。在庫不足は止めたあと、書く前に画面Bである。対象外・許可外はA／B／Dにしない。
@@ -114,7 +123,7 @@ sequenceDiagram
 ```mermaid
 classDiagram
   class GreigeProductionStartController {
-    +create(発注ID) View
+    +create(発注ID) View または Redirect
     +store(FormRequest, 発注ID) Redirect
   }
   class StoreGreigeProductionStartRequest {
@@ -157,13 +166,13 @@ classDiagram
 
 | 役割 | クラス | やること |
 |---|---|---|
-| 窓口 | `GreigeProductionStartController` | GETで印を発行し hidden。POSTは許可済みのうち `selected` がある行だけを本体へ。本体は置かない |
+| 窓口 | `GreigeProductionStartController` | GETは決まり役 `canOpenStart` を見る。否なら開始画面にしない。可なら印を発行し hidden。POSTは許可済みのうち `selected` がある行だけを本体へ。本体は置かない。入口の可否も置かない |
 | 入力の許可 | `StoreGreigeProductionStartRequest` | 許可リスト以外が1つでもあれば全体拒否。`validated()` だけは不可 |
 | 本体 | `GreigeProductionStartRegistrar` | 公開は `register` 1つ。戻りはいつも配列（`kind`）。2・3・4はその中 |
 | 登録1回の行 | `GreigeProductionStart` | 表 `greige_production_starts` |
 | 実績の行 | `GreigeProductionStartLine` | 表 `greige_production_start_lines` |
 
-`PurchaseOrderController` に本体を置かない。入荷の本体も呼ばない。
+`PurchaseOrderController` に本体を置かない。入口の可否も置かない。詳細の「生産開始」は決まり役 `canOpenStart` だけを見る。入荷の本体も呼ばない。
 
 許可する項目：`_token`、`request_id`、`lines`（`selected` / `purchase_order_line_id` / `qty_tan`）。発注はURL。確認用数量は input にしない。
 
@@ -184,7 +193,7 @@ erDiagram
   receivings ||--o{ receiving_lines : "入荷1回"
   materials ||--o{ yarn_allocations : "対象"
   materials ||--o{ yarn_stock_movements : "増減"
-  greige_production_starts ||--o{ yarn_stock_movements : "消費の親"
+  greige_production_starts ||..o{ yarn_stock_movements : "消費の親（種類名＋ID）"
 
   greige_production_starts {
     bigint id PK
@@ -227,6 +236,7 @@ erDiagram
     decimal qty_kg
     string reference_type
     bigint reference_id
+    bigint dedupe_material_key "重複判定用。DBが計算"
   }
 
   receivings {
@@ -285,10 +295,20 @@ erDiagram
 |---|---|
 | `yarn_stock_movements.reference_type` | `greige_production_start` |
 | `reference_id` | `greige_production_starts.id` |
+| `movement_type` | `consumption` |
 | DBの外部キー列 | 足さない（今の `receiving_line` と同じ持ち方） |
-| 既存索引 | `(reference_type, reference_id)` で足りる |
+| 参照先の検索用索引 | 既存の `(reference_type, reference_id)` を維持する |
 
 定数は既存の `YarnMovementReference` に足す。
+
+#### 糸増減の重複制約
+
+既存の3列 `(reference_type, reference_id, movement_type)` の重複禁止では、同じ開始登録に対する消費は糸が違っても重複と判定される。開始の消費を糸ごとに残し、既存の糸入荷の重複防止も維持するため、この制約を置き換える。
+
+- `yarn_stock_movements` に `dedupe_material_key`（`material_id` と同じ整数型）を追加する。値はDBが計算し、アプリから書き込まない。
+- `reference_type = 'greige_production_start'` かつ `movement_type = 'consumption'` のときは、`dedupe_material_key` を `material_id` にする。それ以外は `0` にする。`0` は判定専用で、実際の `material_id` は変更しない。
+- 新しい重複禁止の組み合わせは `(reference_type, reference_id, movement_type, dedupe_material_key)` とする。同じ開始登録では、別の糸の消費は保存でき、同じ糸の消費は2件保存できない。糸入荷では判定用の値が常に `0` なので、同じ入荷明細の増加記録は糸が違っても2件保存できない。
+- 既存DBを更新するマイグレーションでは、判定用の列と新しい制約を追加してから、旧制約 `yarn_movements_ref_type_unique` を外す。既存の増減記録・検索用索引・参照列の `NULL` の扱いは維持する。`ReceivingLineTotals.php` の入荷数量の集計は変更しない。
 
 ### 印
 
@@ -300,7 +320,11 @@ CSRFの `_token` とは別である。
 
 ### 窓口 GET `create`
 
-印はここで発行する。DBには書かない。GETでは発注も糸も止めない。
+入口の可否は決まり役 `canOpenStart` を見る。発注の種類・状態や開始できる明細の有無の判定は窓口に書かない。発注詳細の「生産開始」も同じ判定である。
+
+存在する発注で否のときは開始画面にせず、その発注の詳細へ戻す。戻った先の既存のエラー表示枠に「この発注では生産開始画面を開けません。」を一度だけ表示する。A／B／Dにせず、印も発行しない。開始実績・糸在庫・引当は変更しない。
+
+可のときだけ、印をここで発行する。DBには書かない。GETでは発注も糸も止めない。
 
 - 開くたびに新しい UUID を `request_id`（hidden）へ入れる
 - A／B／Dで同じ画面に戻すときは、送られてきた印を残す（入力を残すので印も残る）
@@ -309,8 +333,6 @@ CSRFの `_token` とは別である。
 出す数字は外部設計の列のままである。足し算は窓口に書かない。決まり役 `GreigeProductionProgress` の明細の数量を使う。開始可能は未生産と同じ（発注 − 累計開始）。進捗の名前は使わない。
 
 開始可能が 0 の行は選べない。今回開始は「—」。今回開始の初期値は空にする。糸の在庫は、開いたときは出さない。
-
-生機の正式でない、または開始できる明細が1件もないときは、開始画面にしない。発注詳細へ戻す。A／B／Dにしない。
 
 ### 窓口 POST の項目名
 
@@ -375,6 +397,7 @@ CSRFの `_token` とは別である。
 - 引数：登録1回の行、糸ID、**正の** kg、登録日
 - 記入係が負の数量で `consumption` を書く
 - 同じ登録1回×同じ糸（`material_id` も見る）なら書かない
+- DB側も「③ DB物理 → 糸増減の重複制約」で、同じ登録1回×同じ糸の消費の二重保存を防ぐ
 - 戻り：なし（`void`）
 
 ### ロック
@@ -442,7 +465,7 @@ sequenceDiagram
 ```
 
 1. 糸・製品の入荷には入らない（今のまま）
-2. 生機だけ、書き込む前に「開始実績があるか」「今回分 ≤ 累計開始 − 累計入荷」を見る
+2. 生機だけ、書き込む前に「開始実績があるか」「今回分 ≤ 追加入荷可能（累計開始 − 累計入荷。負なら0反）」を見る
 3. 通ったら、今どおり入荷1回と入荷実績を残す
 4. 糸の増減と引当は、この流れでは呼ばない
 
@@ -462,8 +485,10 @@ classDiagram
   class GreigeProductionProgress {
     +forLine() array
     +forOrder() array
+    +canOpenStart(発注) bool
   }
   class PurchaseOrderController {
+    +show()
     +edit()
     +update()
     +patchArrival()
@@ -477,9 +502,9 @@ classDiagram
   ReceivingController --> ReceivingRegistrar
   ReceivingController ..> GreigeProductionProgress : GETの入荷可能
   ReceivingRegistrar ..> GreigeProductionStartLine : 開始合計を見る
-  PurchaseOrderController --> GreigeProductionProgress : 生機の表示
+  PurchaseOrderController --> GreigeProductionProgress : 生機の表示と入口の可否
   PurchaseOrderController ..> GreigeProductionStart : 開始後か
-  GreigeProductionStartController ..> GreigeProductionProgress : GETの数量
+  GreigeProductionStartController ..> GreigeProductionProgress : GETの数量と入口の可否
   GreigeProductionProgress ..> GreigeProductionStartLine : 累計開始
   PurchaseOrderDisplay --> 糸と製品の工程 : 生機の進捗には使わない
 ```
@@ -503,7 +528,7 @@ classDiagram
 | 開始実績があるか | 実績の表に、その発注明細の行があるか |
 | 累計開始 | 実績の表の `qty_tan` を、その発注明細で足す |
 | 累計入荷 | 今どおり（入荷実績が正。発注明細の控えあり） |
-| 追加入荷可能 | 累計開始 − 累計入荷（残さない） |
+| 追加入荷可能 | 累計開始 − 累計入荷。負なら0反（残さない） |
 
 実績の `purchase_order_line_id` は、生産開始の③で外部キー兼索引済みである。
 
@@ -513,7 +538,7 @@ classDiagram
 
 糸・製品は今のまま（残数）。生機だけ、出す数と出す対象を変える。GETでは発注を止めない。
 
-- 待ち一覧も明細の「入荷可能」も、決まり役 `forLine` の `in_progress_qty_tan`（生産中＝累計開始 − 入荷済）を使う。窓口は足し算しない
+- 待ち一覧も明細の「入荷可能」も、決まり役 `forLine` の `in_progress_qty_tan`（生産中）をそのまま使う。窓口では計算や0反への補正をしない
 - 入荷可能が 0 より大きい生機だけ、待ちに出す。開始が無い生機は入荷可能が 0 なので出ない（別判定は作らない）
 - 入荷可能が 0 の行は選べない。今回入荷は「—」
 
@@ -540,7 +565,7 @@ classDiagram
 2. 発注の行を止める（追加入荷可能を登録時点で見る。生産開始と同じ）
 3. 今どおり、種別と「明細がこの発注か」を見る
 4. 各明細に開始実績があるか。無い → 書かない。数量の「N反以下」としては扱わない
-5. 今回入荷 ≤ 累計開始 − 累計入荷。超える → 書かない。「N反以下」
+5. 今回入荷 ≤ 追加入荷可能（累計開始 − 累計入荷。負なら0反）。超える → 書かない。「N反以下」
 6. 通ったら、今どおり入荷1回・入荷実績・反を書く。糸の記入係も引当減らしも呼ばない
 
 糸マスタは止めない。生産開始との同時ずれは、両方とも発注を止めるので足りる。
@@ -589,9 +614,9 @@ sequenceDiagram
 
 | 役割 | 誰 | やること |
 |---|---|---|
-| 決まり役 | `GreigeProductionProgress`（新規） | `forLine`（明細1行）、`forOrder`（発注1件）。数量と進捗名を返す |
-| 画面 | 今の発注詳細・発注一覧 | 決まり役の結果を出すだけ。計算しない。保存しない。一覧検索も `forLine` の進捗名 |
-| 開始画面 GET | `GreigeProductionStartController::create` | 決まり役の明細の数量だけ使う。進捗名は出さない |
+| 決まり役 | `GreigeProductionProgress`（新規） | `forLine`（明細1行）、`forOrder`（発注1件）。数量と進捗名を返す。入口の可否は `canOpenStart`（bool） |
+| 画面 | 今の発注詳細・発注一覧 | 決まり役の結果を出すだけ。計算しない。保存しない。一覧の絞り込みは「一覧の検索」に従い、通常の進捗検索には `forLine` の進捗名を使う。詳細の「生産開始」は `canOpenStart` だけを見る |
+| 開始画面 GET | `GreigeProductionStartController::create` | 同じ `canOpenStart` を見る。否なら開始画面にしない。可なら決まり役の明細の数量だけ使う。進捗名は出さない |
 | 入荷画面 GET | `ReceivingController::create` | `in_progress_qty_tan` を入荷可能として使う |
 | 開始の本体・入荷の本体 | 今のまま | 進捗を書かない |
 
@@ -619,12 +644,14 @@ sequenceDiagram
 | `qty_tan` | 発注（反） |
 | `started_qty_tan` | 累計開始 |
 | `unstarted_qty_tan` | 未生産（開始可能と同じ） |
-| `in_progress_qty_tan` | 生産中（入荷可能と同じ） |
+| `in_progress_qty_tan` | 生産中（入荷可能と同じ）。累計開始 − 累計入荷が負なら、決まり役で0反を返す |
 | `received_qty_tan` | 入荷済み |
 | `production_progress` | 生産進捗の名前。出さないときは空文字 |
 | `receiving_progress` | 入荷進捗の名前 |
 
 `forOrder` も同じキー。見る単位が発注全体なだけである。進捗名の条件は外部設計の表。④で作り直さない。
+
+生産中数量は、明細ではその明細の累計、発注全体では発注全体の累計で差を求め、負なら0反とする。累計開始・累計入荷や実績そのものは補正しない。生産進捗は、全量入荷を開始実績の有無より優先し、全量入荷なら `production_progress` に空文字を返す。
 
 - 開始画面 GET：明細の数量だけ使う（発注・累計開始・開始可能＝未生産・入荷済）。進捗名は出さない
 - 入荷画面 GET：`in_progress_qty_tan` を入荷可能として使う
@@ -633,18 +660,42 @@ sequenceDiagram
 
 Blade や Controller が `qty_tan` を直接足さない。
 
+### 入口の可否 `canOpenStart`
+
+公開は `canOpenStart(発注)`。戻りは bool。窓口は中身を書かない。
+
+true のときだけ、発注詳細に入り口を出し、GET `create` は開始画面にする。
+
+false のときは、発注詳細を普通に開いても、この判定を理由とするエラーは出さず、入り口だけ出さない（生機なら生産状況の欄は残す）。GET `create` は発注詳細へ戻し、「窓口 GET `create`」の共通エラーを表示する。A／B／Dにしない。
+
+条件は外部設計「生産開始の入り口を出す条件」と同じである。次をすべて満たすとき true。
+
+1. 発注の種類が生機
+2. 発注の状態が下書きでもキャンセル済みでもない
+3. `forLine` の `unstarted_qty_tan` が 0 より大きい明細が1件でもある
+
+種類と状態は発注の値。一部入荷でも未生産が残る明細があれば可とし、キャンセル済みなら残っていても否とする。開始できる明細があるかは、決まり役の未生産を使う。未生産の足し算を窓口に書かない。
+
+`forLine` / `forOrder` のキーは増やさない。入口の可否は bool であり、進捗名ではない。
+
+発注詳細と GET `create` が、この判定を別々に書かない。開始の `register` からは呼ばない。POSTでは外部設計「2. 開始登録」の条件①で登録時点の状態を見る。画面を開いた後にキャンセル済みになった発注も対象外とし、登録しない。
+
 ### 一覧の検索
 
-検索欄は今どおり1つ。列は増やさない。当たりは決まり役 `forLine`。窓口は足さない。
+検索欄は今どおり1つ。列は増やさない。生機は検索時に発注状態を先に見る。通常の進捗で検索する行は決まり役 `forLine` の結果を使い、窓口では進捗を計算しない。
 
 | 対象 | 残す条件 |
 |---|---|
-| 生機の行 | 選んだ言葉が `production_progress` または `receiving_progress` と一致 |
+| 生機の下書きの行 | 選んだ言葉が「下書き」。`forLine` の進捗では当てない |
+| 生機のキャンセル済みの行 | 選んだ言葉が「キャンセル」。`forLine` の進捗では当てない |
+| それ以外の生機の行 | 選んだ言葉がその明細の `production_progress` または `receiving_progress` と一致 |
 | 糸・製品の行 | 今どおり工程名 |
 
-候補：生機は発注済、一部生産中、生産中、未入荷、一部入荷、入荷済み。生機から外すのは織編機投入済。糸・製品は今の工程名。下書き・キャンセルは今どおり残す。
+この発注状態による優先は検索だけに適用する。表示用の `forLine` / `forOrder` の結果やキーは変えない。
 
-「発注済」は、生機の生産進捗でも、糸・製品の工程でも残してよい。全量入荷の生機は `production_progress` が空なので、「入荷済み」では見つかり、「生産中」では見つからない。
+候補：下書き・キャンセルは今どおり残す。生機の進捗は発注済、一部生産中、生産中、未入荷、一部入荷、入荷済み。生機から外すのは織編機投入済。糸・製品は今の工程名。
+
+「発注済」は、下書き・キャンセル済み以外の生機の生産進捗でも、糸・製品の工程でも残してよい。通常の進捗で検索する生機の行は、全量入荷なら `production_progress` が空なので、「入荷済み」で見つかり、「生産中」では見つからない。
 
 ---
 
@@ -771,6 +822,7 @@ sequenceDiagram
 
 1. 進捗名は、まとめは発注全体、行は明細（上記④）
 2. 開始後の付随は依頼先・出荷先・発注日・納期・入荷予定日・メモ（上記④）
+3. 入口の可否は決まり役 `canOpenStart` 1つ。発注詳細のボタンと GET `create` がそれを使う（上記④）
 
 揃っていることの要約：
 
@@ -778,6 +830,7 @@ sequenceDiagram
 - 本体の戻りはいつも配列（`kind` は `ok` / `A` / `B` / `D`）。対象外・許可外は配列にしない
 - POSTの許可は `_token`、`request_id`、`lines`（`selected` / `purchase_order_line_id` / `qty_tan`）
 - GETの数量は決まり役。印は開き直しだけ新しい（A／B／Dの再表示は同じ印）
+- 入口の可否は決まり役 `canOpenStart`。発注詳細と GET `create` が同じ判定を見る。窓口は中身を書かない。キャンセル済みは対象外。否のGETは詳細へ戻して共通エラーを出すが、詳細を普通に開いたときはこのエラーを出さない。A／B／Dにせず、可のときだけ印を発行する
 - 入荷GETの入荷可能は決まり役の `in_progress_qty_tan`。失敗は例外の一文（A/B/Dにしない）
 - 決まり役の戻りは `forLine` / `forOrder` の同じキー。一覧検索は生機が進捗名、糸・製品が工程
 - 開始後の付随は依頼先・出荷先・発注日・納期・入荷予定日・メモ。`status` の変更と工程は通さない
@@ -785,12 +838,13 @@ sequenceDiagram
 - 同時の在庫不足は、止めたあと機能3でB。4でDにしない
 - 必要量は明細の `meters_per_tan`、合算してから小数第3位
 - 消費の親は登録1回。`reference_type` は `greige_production_start`（DBの外部キーではない）
+- 糸増減の重複制約は、生産開始の消費では糸ごとに1件を許し、糸入荷では従来どおり入荷明細ごとに1件だけを許す
 - 入荷と開始実績の間に外部キーは無い。上限は計算
 
 ---
 
 # 実装に入るとき
 
-順の目安：表の作成 → 開始の窓口と本体 → 入荷の上限 → 進捗の決まり役 → 発注編集の止め。
+順の目安：表の作成・糸増減の重複制約の置き換え → 決まり役（入口の可否と数量。進捗名の画面反映は後でも可） → 開始の窓口と本体 → 入荷の上限 → 詳細・一覧の進捗表示 → 発注編集の止め。
 
 本文書は詳細設計である。実装は別作業である。
