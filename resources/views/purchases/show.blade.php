@@ -13,7 +13,7 @@
                 ／ <span class="badge badge-indigo">{{ $purchase->status_label }}</span>
             </p>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div id="purchase-show-actions" style="display:flex;gap:8px;">
             <a href="{{ route('purchases.edit', $purchase->id) }}" class="btn btn-secondary">編集</a>
             <a href="{{ route('purchases.index') }}" class="btn btn-secondary">
                 @include('partials.ui.icon', ['name' => 'back']) 一覧に戻る
@@ -111,7 +111,31 @@
             </div>
         </div>
 
-        <div class="card">
+        @if ($purchase->type === \App\Support\Purchase\PurchaseOrderType::GREIGE)
+            <div class="card" id="greige-production-status">
+                <div class="card__head" style="display:flex;justify-content:space-between;align-items:center;">
+                    <h2 class="card__title">生産状況</h2>
+                    @if ($canOpenStart)
+                        <a href="{{ route('purchases.greige-production-start.create', $purchase->id) }}" class="btn btn-primary">生産開始</a>
+                    @endif
+                </div>
+                <div class="card__body"></div>
+            </div>
+        @else
+            <div class="card">
+                <div class="card__head"><h2 class="card__title">入荷状況</h2></div>
+                <div class="card__body">
+                    @include('purchases.partials.show-receiving-summary', [
+                        'purchase' => $purchase,
+                        'receivingBySku' => $receivingBySku,
+                    ])
+                </div>
+            </div>
+        @endif
+    </div>
+
+    @if ($purchase->type === \App\Support\Purchase\PurchaseOrderType::GREIGE)
+        <div class="card" style="margin-bottom:16px;">
             <div class="card__head"><h2 class="card__title">入荷状況</h2></div>
             <div class="card__body">
                 @include('purchases.partials.show-receiving-summary', [
@@ -120,7 +144,7 @@
                 ])
             </div>
         </div>
-    </div>
+    @endif
 
     <div class="card" style="margin-bottom:16px;">
         <div class="card__head">

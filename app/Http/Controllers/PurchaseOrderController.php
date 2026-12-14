@@ -19,6 +19,7 @@ use App\Support\Inventory\GreigeInventory;
 use App\Support\Inventory\GreigeSupply;
 use App\Support\Master\ListSearch;
 use App\Support\Master\MasterCatalog;
+use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Purchase\PurchaseOrderDisplay;
 use App\Support\Purchase\PurchaseOrderLineDisplay;
 use App\Support\Purchase\PurchaseOrderStages;
@@ -70,6 +71,9 @@ class PurchaseOrderController extends Controller
     /**
      * 発注詳細（明細・入荷・糸／生機不足）を表示する。
      *
+     * 生機の「生産開始」を出すかは、決まり役 canOpenStart の結果だけを見る。
+     * 種類・状態・未生産の判定は、このメソッドに書かない。
+     *
      * @param  int  $purchase  発注の内部 ID
      * @return View  purchases.show
      */
@@ -115,6 +119,8 @@ class PurchaseOrderController extends Controller
 
         return view('purchases.show', [
             'purchase' => $purchase,
+            'canOpenStart' => $poModel !== null
+                && GreigeProductionProgress::canOpenStart($poModel),
             'orderLines' => $orderLines,
             'receivingBySku' => $receivingBySku,
             'receivedDetailRows' => $receivedDetailRows,
