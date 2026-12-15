@@ -52,6 +52,13 @@
         <div class="card" style="margin-bottom:16px;">
             <div class="card__head"><h2 class="card__title">発注明細</h2></div>
             <div class="card__body">
+                @if ($errorMessage !== '')
+                    <div class="alert alert-danger" style="margin-bottom:16px;">
+                        @include('partials.ui.icon', ['name' => 'alert'])
+                        {{ $errorMessage }}
+                    </div>
+                @endif
+
                 <p>生産開始する明細を選択してください。数量は0.25反以上、0.25反刻みで入力してください。</p>
 
                 <div class="table-wrap">
@@ -73,7 +80,8 @@
                                     <td>
                                         <input type="hidden" name="lines[{{ $index }}][purchase_order_line_id]" value="{{ $line['id'] }}">
                                         @if ($line['selectable'])
-                                            <input type="checkbox" name="lines[{{ $index }}][selected]" value="1">
+                                            <input type="checkbox" name="lines[{{ $index }}][selected]" value="1"
+                                                @checked((string) ($postedLines[$index]['selected'] ?? '') === '1')>
                                         @else
                                             <input type="checkbox" disabled>
                                         @endif
@@ -86,9 +94,13 @@
                                     <td class="num mono">
                                         @if ($line['selectable'])
                                             <input class="input mono" type="number" name="lines[{{ $index }}][qty_tan]"
-                                                   min="{{ $tanStep }}" step="{{ $tanStep }}" value="">
+                                                   min="{{ $tanStep }}" step="{{ $tanStep }}"
+                                                   value="{{ $postedLines[$index]['qty_tan'] ?? '' }}">
                                         @else
                                             —
+                                        @endif
+                                        @if (! empty($lineErrors[$line['id']]))
+                                            <p class="field-error">{{ $lineErrors[$line['id']] }}</p>
                                         @endif
                                     </td>
                                 </tr>

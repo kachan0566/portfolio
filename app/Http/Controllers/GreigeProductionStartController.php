@@ -2,18 +2,25 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\StoreGreigeProductionStartRequest;
 use App\Models\Purchase\PurchaseOrder;
+use App\Services\Purchase\GreigeProductionStartRegistrar;
 use App\Support\Purchase\GreigeProductionProgress;
+use App\Support\Purchase\PurchaseOrderStatus;
+use App\Support\Purchase\PurchaseOrderType;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Str;
 use Illuminate\View\View;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
  * 生機の生産開始画面を開く窓口。
  *
  * GET は決まり役 canOpenStart だけを見る。種類・状態・未生産の判定はここに書かない。
  * 出す数量は決まり役 forLine を使い、足し算はしない。
- * 登録（POST）はこの段階では扱わない。
+ * POST は許可済みのうち selected がある行だけを本体へ。選択・数量の判定は本体。
+ * 入口の可否 canOpenStart は登録では使わない。
+ * A は GET に戻さず、送られた印と入力を残して同じ画面に出す。
  */
 class GreigeProductionStartController extends Controller
 {
@@ -38,12 +45,161 @@ class GreigeProductionStartController extends Controller
                 ->with('error', 'この発注では生産開始画面を開けません。');
         }
 
+        return $this->startScreenView($order, (string) Str::uuid());
+    }
+
+    /**
+     * 生産開始の登録を受け取る。対象外なら本体の前で止める。
+     *
+     * 処理の流れ:
+     * 1. FormRequest が許可外を拒否したあと、発注を表から読む。無ければ 404
+     * 2. 生機でない、または下書き／キャンセル済みなら対象外（A／B／D にしない）
+     * 3. selected が 1 の行だけを抜き、明細がその発注のものであるかを見る。混ざっていれば全体を対象外
+     * 4. 対象なら、明細ID と今回開始だけを本体へ渡す。選択・数量の判定は本体。保存はしない
+     * 5. 本体の案内が空でなければ A。同じ画面に一文と欄の理由を出す。印と送った入力は残す
+     *
+     * @param  StoreGreigeProductionStartRequest  $request  許可済みの POST。印と明細行を読む
+     * @param  GreigeProductionStartRegistrar  $registrar  本体。対象外のときは呼ばない
+     * @param  int  $purchase  URL の発注 ID
+     * @return View  同じ開始画面。印は送られた値。案内があるときだけ A として出す
+     *
+     * @throws HttpException  対象外のとき 403。許可外と同じく A／B／D にはしない
+     */
+    public function store(
+        StoreGreigeProductionStartRequest $request,
+        GreigeProductionStartRegistrar $registrar,
+        int $purchase,
+    ): View {
+        $order = PurchaseOrder::query()->findOrFail($purchase);
+
+        if (! $this->isGreigeStartTarget($order)) {
+            abort(403);
+        }
+
+        $selected = $this->selectedStartLines($request);
+        if (! $this->selectedLinesBelongToOrder($selected, $order)) {
+            abort(403);
+        }
+
+        $requestId = (string) $request->input('request_id', '');
+        $result = $registrar->register((int) $order->id, $requestId, $selected);
+
+        return $this->startScreenView(
+            $order,
+            $requestId,
+            $result['message'],
+            $result['line_errors'],
+            (array) $request->input('lines', []),
+        );
+    }
+
+    /**
+     * 登録の対象になる生機発注か。入口を開けるか（canOpenStart）とは別である。
+     *
+     * 生機であり、下書きでもキャンセル済みでもないとき true。
+     * 未生産が 0 の発注も対象にする（残り 0 は本体の上限超過 A）。
+     *
+     * @param  PurchaseOrder  $order  URL から読んだ発注。種類と状態を見る
+     * @return bool  対象なら true。糸・製品・下書き・キャンセル済みは false
+     */
+    private function isGreigeStartTarget(PurchaseOrder $order): bool
+    {
+        if ((string) $order->type !== PurchaseOrderType::GREIGE) {
+            return false;
+        }
+
+        $status = (string) ($order->status ?? '');
+
+        return $status !== PurchaseOrderStatus::DRAFT
+            && $status !== PurchaseOrderStatus::CANCELLED;
+    }
+
+    /**
+     * チェックが付いた行だけを、本体へ渡す形に並べる。
+     *
+     * selected が 1 の行だけ残す。数量の文字列はここでは直さない。
+     * 未選択行に残っている数字は見ない。
+     *
+     * @param  StoreGreigeProductionStartRequest  $request  許可済みの lines 配列
+     * @return list<array{purchase_order_line_id: int, qty_tan: mixed}>  選んだ行。0件もあり得る
+     */
+    private function selectedStartLines(StoreGreigeProductionStartRequest $request): array
+    {
+        $selected = [];
+        foreach ((array) $request->input('lines', []) as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            if ((string) ($row['selected'] ?? '') !== '1') {
+                continue;
+            }
+
+            $selected[] = [
+                'purchase_order_line_id' => (int) ($row['purchase_order_line_id'] ?? 0),
+                'qty_tan' => $row['qty_tan'] ?? '',
+            ];
+        }
+
+        return $selected;
+    }
+
+    /**
+     * 選んだ明細IDが、すべてこの発注の明細か。
+     *
+     * 1件でも他発注・存在しない ID・0 なら false。選んだ行が 0 件のときは true
+     * （0件は対象外ではなく、本体の入力不備 A）。
+     *
+     * @param  list<array{purchase_order_line_id: int, qty_tan: mixed}>  $selected  窓口が抜いた行
+     * @param  PurchaseOrder  $order  対象判定済みの発注。明細 ID の集合と比べる
+     * @return bool  すべて属する（または選んだ行が無い）とき true
+     */
+    private function selectedLinesBelongToOrder(array $selected, PurchaseOrder $order): bool
+    {
+        $order->loadMissing('lines');
+        $orderLineIds = [];
+        foreach ($order->lines as $line) {
+            $orderLineIds[] = (int) $line->id;
+        }
+
+        foreach ($selected as $row) {
+            $lineId = $row['purchase_order_line_id'];
+            if ($lineId <= 0 || ! in_array($lineId, $orderLineIds, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * 開始画面の Blade に、発注・明細数量・印と、A の案内を渡す。
+     *
+     * GET は新しい印。POST は送られてきた印と入力を入れる。数量の足し算はしない。
+     * 案内が空のときは A として出さない（通過の仮置きも案内は空）。
+     *
+     * @param  PurchaseOrder  $order  画面に出す発注。発注先と明細の生機を読む
+     * @param  string  $requestId  hidden に入れる印。表には書かない
+     * @param  string  $errorMessage  A の上部一文。空なら案内を出さない
+     * @param  array<int, string>  $lineErrors  明細の内部ID => 欄の理由。無ければ空
+     * @param  array<int|string, mixed>  $postedLines  送られてきた lines。GET なら空
+     * @return View  生産開始登録画面
+     */
+    private function startScreenView(
+        PurchaseOrder $order,
+        string $requestId,
+        string $errorMessage = '',
+        array $lineErrors = [],
+        array $postedLines = [],
+    ): View {
         $order->loadMissing(['supplier', 'lines.greige']);
 
         return view('purchases.greige-production-start.create', [
             'purchase' => $order,
             'lines' => $this->startScreenLines($order),
-            'requestId' => (string) Str::uuid(),
+            'requestId' => $requestId,
+            'errorMessage' => $errorMessage,
+            'lineErrors' => $lineErrors,
+            'postedLines' => $postedLines,
         ]);
     }
 

@@ -63,6 +63,8 @@ Route::patch('/purchases/{purchase}/arrival', [PurchaseOrderController::class, '
     ->name('purchases.patch-arrival');
 Route::get('/purchases/{purchase}/greige-production-start', [GreigeProductionStartController::class, 'create'])
     ->name('purchases.greige-production-start.create');
+Route::post('/purchases/{purchase}/greige-production-start', [GreigeProductionStartController::class, 'store'])
+    ->name('purchases.greige-production-start.store');
 Route::resource('purchases', PurchaseOrderController::class);
 Route::get('/receivings', [ReceivingController::class, 'index'])->name('receivings.index');
 Route::get('/receivings/create', [ReceivingController::class, 'create'])->name('receivings.create');

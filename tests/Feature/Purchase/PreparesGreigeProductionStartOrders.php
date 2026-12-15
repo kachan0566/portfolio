@@ -14,7 +14,7 @@ use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 
 /**
- * スライス2の入口・開始画面テストで使う発注の準備。
+ * スライス2の入口・開始画面・開始登録テストで使う発注の準備。
  *
  * 発注詳細を開けるよう、生機・製品には品番マスタを付ける。
  * 生機の明細が複数あるときは、品番が重ならないよう生機マスタを明細ごとに作る。
@@ -27,6 +27,9 @@ trait PreparesGreigeProductionStartOrders
     /** 開始登録の印（文書全体の印Q）。同じ表で印Pと同時に使う */
     private const REQUEST_ID_Q = '22222222-2222-2222-2222-222222222222';
 
+    /** 開始登録の印。同じ発注で印P・印Qと同時に使う */
+    private const REQUEST_ID_R = '33333333-3333-3333-3333-333333333333';
+
     /**
      * 開始画面 GET の URL を返す。
      *
@@ -36,6 +39,17 @@ trait PreparesGreigeProductionStartOrders
     private function startUrl(PurchaseOrder $order): string
     {
         return route('purchases.greige-production-start.create', $order->id);
+    }
+
+    /**
+     * 開始登録 POST の URL を返す。GET と同じパスである。
+     *
+     * @param  PurchaseOrder  $order  対象発注
+     * @return string  発注配下の開始登録 URL
+     */
+    private function startStoreUrl(PurchaseOrder $order): string
+    {
+        return route('purchases.greige-production-start.store', $order->id);
     }
 
     /**
