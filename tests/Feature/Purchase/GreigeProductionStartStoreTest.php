@@ -7,6 +7,8 @@ use App\Models\Master\Material;
 use App\Models\Purchase\GreigeProductionStart;
 use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrder;
+use App\Models\Receiving\Receiving;
+use App\Models\Receiving\ReceivingLine;
 use App\Models\Recipe\GreigeRecipe;
 use App\Models\Recipe\GreigeRecipeLine;
 use App\Models\Yarn\YarnAllocation;
@@ -15,15 +17,18 @@ use App\Services\Purchase\GreigeProductionStartRegistrar;
 use App\Services\Yarn\YarnStockMovementRecorder;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
+use App\Support\Yarn\YarnInventory;
 use App\Support\Yarn\YarnMovementReference;
 use App\Support\Yarn\YarnMovementType;
+use InvalidArgumentException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
 /**
- * 生産開始の POST が、許可・対象・選択・数量の順で止まり、通っても保存しないことを確認する。
+ * 生産開始の POST が、許可・対象・選択・数量の順で止まり、通れば保存して発注詳細へ戻ることを確認する。
  */
 class GreigeProductionStartStoreTest extends TestCase
 {
@@ -51,6 +56,9 @@ class GreigeProductionStartStoreTest extends TestCase
     /** D の上部一文 */
     private const D_HEADER = '登録できませんでした。内容は変わっていません。もう一度「生産開始登録」を押してください。';
 
+    /** 成功時の案内 */
+    private const SUCCESS_MESSAGE = '生産開始を登録しました。';
+
     /**
      * S2-03-01: 許可外項目があれば全体を拒否する。
      *
@@ -75,7 +83,7 @@ class GreigeProductionStartStoreTest extends TestCase
         $withDisplayQty['lines'][0]['unstarted_qty_tan'] = '10.00';
         $this->assertRejectedWithoutAbd($this->post($this->startStoreUrl($order), $withDisplayQty), $before);
 
-        $this->assertPassed($this->post($this->startStoreUrl($order), $valid), $before);
+        $this->assertSucceeded($this->post($this->startStoreUrl($order), $valid), $order, $before);
     }
 
     /**
@@ -96,7 +104,7 @@ class GreigeProductionStartStoreTest extends TestCase
 
         $withToken = $withoutToken;
         $withToken['_token'] = csrf_token();
-        $this->assertPassed($this->post($this->startStoreUrl($order), $withToken), $before);
+        $this->assertSucceeded($this->post($this->startStoreUrl($order), $withToken), $order, $before);
     }
 
     /**
@@ -205,8 +213,8 @@ class GreigeProductionStartStoreTest extends TestCase
             ['id' => $lineA, 'qty' => '1.00', 'selected' => true],
             ['id' => $lineB, 'qty' => '', 'selected' => false],
             ['id' => $lineC, 'qty' => '', 'selected' => false],
-        ]));
-        $this->assertPassed($response, $before);
+        ], $this->newRequestId()));
+        $this->assertSucceeded($response, $order, $before);
 
         $fresh = GreigeProductionStartLine::query()->findOrFail($existingId);
         $this->assertSame($existingId, (int) $fresh->id);
@@ -232,16 +240,16 @@ class GreigeProductionStartStoreTest extends TestCase
             ['id' => $lineA, 'qty' => '1.00', 'selected' => true],
             ['id' => $lineB, 'qty' => '1.00', 'selected' => false],
             ['id' => $lineC, 'qty' => '', 'selected' => false],
-        ]);
-        $this->assertPassed($this->post($this->startStoreUrl($order), $leftoverOne), $before);
+        ], $this->newRequestId());
+        $this->assertSucceeded($this->post($this->startStoreUrl($order), $leftoverOne), $order, $before);
 
         $leftoverOver = $this->startPostBody([
             ['id' => $lineA, 'qty' => '1.00', 'selected' => true],
             ['id' => $lineB, 'qty' => '99.00', 'selected' => false],
             ['id' => $lineC, 'qty' => '', 'selected' => false],
-        ]);
+        ], $this->newRequestId());
         $over = $this->post($this->startStoreUrl($order), $leftoverOver);
-        $this->assertPassed($over, $before);
+        $this->assertSucceeded($over, $order, $before);
         $this->assertStringNotContainsString('8反以下で入力してください', $over->getContent());
     }
 
@@ -324,41 +332,34 @@ class GreigeProductionStartStoreTest extends TestCase
      */
     public function test_accepts_min_and_line_limit_and_rejects_over(): void
     {
-        $order = $this->makeOrder(PurchaseOrderType::GREIGE, PurchaseOrderStatus::ORDERED, [
-            ['qty_tan' => '10.00'],
-            ['qty_tan' => '8.00'],
-        ]);
-        $lineA = $order->lines[0];
-        $lineB = $order->lines[1];
-        $this->addStartQty($order, $lineA, '3.00', self::REQUEST_ID_P);
-        $this->addStartQty($order, $lineA, '2.00', self::REQUEST_ID_Q);
-        $this->addStartQty($order, $lineB, '1.00', self::REQUEST_ID_R);
-        $order = $order->fresh(['lines.greige']);
-        $this->addRecipesWithEnoughStock($order);
-        $before = $this->dataSnapshot();
-
+        $minOrder = $this->makeOrderWithLineARemainingFive();
+        $minBefore = $this->dataSnapshot();
         $min = $this->startPostBody([
-            ['id' => (int) $lineA->id, 'qty' => '0.25', 'selected' => true],
-            ['id' => (int) $lineB->id, 'qty' => '', 'selected' => false],
-        ]);
-        $this->assertPassed($this->post($this->startStoreUrl($order), $min), $before);
+            ['id' => (int) $minOrder->lines[0]->id, 'qty' => '0.25', 'selected' => true],
+            ['id' => (int) $minOrder->lines[1]->id, 'qty' => '', 'selected' => false],
+        ], $this->newRequestId());
+        $this->assertSucceeded($this->post($this->startStoreUrl($minOrder), $min), $minOrder, $minBefore);
 
+        $exactOrder = $this->makeOrderWithLineARemainingFive();
+        $exactBefore = $this->dataSnapshot();
         $exact = $this->startPostBody([
-            ['id' => (int) $lineA->id, 'qty' => '5.00', 'selected' => true],
-            ['id' => (int) $lineB->id, 'qty' => '', 'selected' => false],
-        ]);
-        $this->assertPassed($this->post($this->startStoreUrl($order), $exact), $before);
+            ['id' => (int) $exactOrder->lines[0]->id, 'qty' => '5.00', 'selected' => true],
+            ['id' => (int) $exactOrder->lines[1]->id, 'qty' => '', 'selected' => false],
+        ], $this->newRequestId());
+        $this->assertSucceeded($this->post($this->startStoreUrl($exactOrder), $exact), $exactOrder, $exactBefore);
 
+        $overOrder = $this->makeOrderWithLineARemainingFive();
+        $overBefore = $this->dataSnapshot();
         $over = $this->startPostBody([
-            ['id' => (int) $lineA->id, 'qty' => '5.25', 'selected' => true],
-            ['id' => (int) $lineB->id, 'qty' => '', 'selected' => false],
+            ['id' => (int) $overOrder->lines[0]->id, 'qty' => '5.25', 'selected' => true],
+            ['id' => (int) $overOrder->lines[1]->id, 'qty' => '', 'selected' => false],
         ]);
-        $response = $this->post($this->startStoreUrl($order), $over);
+        $response = $this->post($this->startStoreUrl($overOrder), $over);
         $response->assertOk();
         $html = $response->getContent();
         $this->assertStringContainsString(self::A_HEADER, $html);
         $this->assertStringContainsString('5反以下で入力してください。', $html);
-        $this->assertSame($before, $this->dataSnapshot());
+        $this->assertSame($overBefore, $this->dataSnapshot());
     }
 
     /**
@@ -433,8 +434,9 @@ class GreigeProductionStartStoreTest extends TestCase
         $single = $this->makeGreigeOrder();
         $this->addRecipesWithEnoughStock($single);
         $singleBefore = $this->dataSnapshot();
-        $this->assertPassed(
-            $this->post($this->startStoreUrl($single), $this->selectedLineBody($single, '1.00')),
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($single), $this->selectedLineBody($single, '1.00', $this->newRequestId())),
+            $single,
             $singleBefore,
         );
 
@@ -445,8 +447,8 @@ class GreigeProductionStartStoreTest extends TestCase
             ['id' => (int) $mixed->lines[0]->id, 'qty' => '1.00', 'selected' => true],
             ['id' => (int) $mixed->lines[1]->id, 'qty' => '2.00', 'selected' => true],
             ['id' => (int) $mixed->lines[2]->id, 'qty' => '', 'selected' => false],
-        ]);
-        $this->assertPassed($this->post($this->startStoreUrl($mixed), $mixedBody), $mixedBefore);
+        ], $this->newRequestId());
+        $this->assertSucceeded($this->post($this->startStoreUrl($mixed), $mixedBody), $mixed, $mixedBefore);
 
         $partial = $this->makeOrder(
             PurchaseOrderType::GREIGE,
@@ -455,8 +457,9 @@ class GreigeProductionStartStoreTest extends TestCase
         );
         $this->addRecipesWithEnoughStock($partial);
         $partialBefore = $this->dataSnapshot();
-        $this->assertPassed(
-            $this->post($this->startStoreUrl($partial), $this->selectedLineBody($partial, '1.00')),
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($partial), $this->selectedLineBody($partial, '1.00', $this->newRequestId())),
+            $partial,
             $partialBefore,
         );
 
@@ -474,7 +477,11 @@ class GreigeProductionStartStoreTest extends TestCase
         foreach ($six->lines as $line) {
             $sixRows[] = ['id' => (int) $line->id, 'qty' => '0.25', 'selected' => true];
         }
-        $this->assertPassed($this->post($this->startStoreUrl($six), $this->startPostBody($sixRows)), $sixBefore);
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($six), $this->startPostBody($sixRows, $this->newRequestId())),
+            $six,
+            $sixBefore,
+        );
     }
 
     /**
@@ -504,7 +511,7 @@ class GreigeProductionStartStoreTest extends TestCase
         $retry = $this->startPostBody([
             ['id' => $lineId, 'qty' => '1.00', 'selected' => true],
         ], self::REQUEST_ID_P);
-        $this->assertPassed($this->post($this->startStoreUrl($order), $retry), $before);
+        $this->assertSucceeded($this->post($this->startStoreUrl($order), $retry), $order, $before);
     }
 
     /**
@@ -658,8 +665,9 @@ class GreigeProductionStartStoreTest extends TestCase
             $prepared = $this->makeSum1001KgOrder($yarnXStock);
             $order = $prepared['order'];
             $before = $this->dataSnapshot();
-            $this->assertPassed(
-                $this->post($this->startStoreUrl($order), $this->sum1001SelectedBody($order)),
+            $this->assertSucceeded(
+                $this->post($this->startStoreUrl($order), $this->sum1001SelectedBody($order, $this->newRequestId())),
+                $order,
                 $before,
             );
         }
@@ -703,7 +711,10 @@ class GreigeProductionStartStoreTest extends TestCase
         ]);
         $beforeA = $this->dataSnapshot();
         $this->assertStoppedAsB(
-            $this->post($this->startStoreUrl($caseA['order']), $this->selectedLineBody($caseA['order'], '0.50')),
+            $this->post(
+                $this->startStoreUrl($caseA['order']),
+                $this->selectedLineBody($caseA['order'], '0.50', $this->newRequestId()),
+            ),
             $beforeA,
         );
 
@@ -715,10 +726,22 @@ class GreigeProductionStartStoreTest extends TestCase
             'qty_kg' => 1.000,
         ]);
         $beforeB = $this->dataSnapshot();
-        $this->assertPassed(
-            $this->post($this->startStoreUrl($caseB['order']), $this->selectedLineBody($caseB['order'], '0.50')),
-            $beforeB,
+        $stampB = $this->newRequestId();
+        $responseB = $this->post(
+            $this->startStoreUrl($caseB['order']),
+            $this->selectedLineBody($caseB['order'], '0.50', $stampB),
         );
+        $responseB->assertOk();
+        $htmlB = $responseB->getContent();
+        $this->assertStringContainsString(self::D_HEADER, $htmlB);
+        $this->assertStringNotContainsString(self::A_HEADER, $htmlB);
+        $this->assertStringNotContainsString(self::B_MESSAGE, $htmlB);
+        $this->assertStringNotContainsString('field-error', $htmlB);
+        $this->assertNoYarnBreakdown($htmlB);
+        $this->assertStringContainsString('value="'.$stampB.'"', $htmlB);
+        $this->assertStringContainsString('value="0.50"', $htmlB);
+        $this->assertMatchesRegularExpression('/name="lines\[0\]\[selected\]"[^>]*checked/', $htmlB);
+        $this->assertSame($beforeB, $this->dataSnapshot());
 
         $caseC = $this->makeLength40PartialStart(self::REQUEST_ID_R);
         $this->addStock($caseC['yarn'], 5.000);
@@ -728,9 +751,18 @@ class GreigeProductionStartStoreTest extends TestCase
             'material_id' => $caseC['yarn']->id,
             'qty_kg' => 4.000,
         ]);
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $caseC['order']->id,
+            'material_id' => $caseC['yarn']->id,
+            'qty_kg' => 5.000,
+        ]);
         $beforeC = $this->dataSnapshot();
-        $this->assertPassed(
-            $this->post($this->startStoreUrl($caseC['order']), $this->selectedLineBody($caseC['order'], '0.50')),
+        $this->assertSucceeded(
+            $this->post(
+                $this->startStoreUrl($caseC['order']),
+                $this->selectedLineBody($caseC['order'], '0.50', $this->newRequestId()),
+            ),
+            $caseC['order'],
             $beforeC,
         );
     }
@@ -876,21 +908,28 @@ class GreigeProductionStartStoreTest extends TestCase
         $prepared = $this->makeLength40PartialStart();
         $this->addStock($prepared['yarn'], 2.500);
         $order = $prepared['order'];
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $order->id,
+            'material_id' => $prepared['yarn']->id,
+            'qty_kg' => 2.500,
+        ]);
+        $requestId = $this->newRequestId();
         $before = $this->dataSnapshot();
 
         $firstHtml = $this->assertStoppedAsB(
-            $this->post($this->startStoreUrl($order), $this->selectedLineBody($order, '0.50')),
+            $this->post($this->startStoreUrl($order), $this->selectedLineBody($order, '0.50', $requestId)),
             $before,
         );
         $this->assertStringContainsString('value="0.50"', $firstHtml);
         $this->assertStringNotContainsString('value="0.25"', $firstHtml);
-        $this->assertStringContainsString('value="'.self::REQUEST_ID_P.'"', $firstHtml);
+        $this->assertStringContainsString('value="'.$requestId.'"', $firstHtml);
         $this->assertMatchesRegularExpression('/name="lines\[0\]\[selected\]"[^>]*checked/', $firstHtml);
 
-        $this->assertPassed(
+        $this->assertSucceeded(
             $this->post($this->startStoreUrl($order), $this->startPostBody([
                 ['id' => (int) $order->lines[0]->id, 'qty' => '0.25', 'selected' => true],
-            ], self::REQUEST_ID_P)),
+            ], $requestId)),
+            $order,
             $before,
         );
     }
@@ -908,8 +947,9 @@ class GreigeProductionStartStoreTest extends TestCase
         $yarnY = $prepared['yarnY'];
         $before = $this->dataSnapshot();
 
-        $this->assertPassed(
-            $this->post($this->startStoreUrl($order), $this->sum1001SelectedBody($order)),
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($order), $this->sum1001SelectedBody($order, $this->newRequestId())),
+            $order,
             $before,
         );
 
@@ -924,19 +964,439 @@ class GreigeProductionStartStoreTest extends TestCase
             ],
         ];
         $calculated = (new GreigeProductionStartRegistrar)->yarnRequirementsForLines($selected);
-        $result = (new GreigeProductionStartRegistrar)->register(
-            (int) $order->id,
-            self::REQUEST_ID_P,
-            $selected,
+        $this->assertEqualsWithDelta(1.001, $calculated['required_kg_by_material_id'][$yarnX->id], 0.0001);
+        $this->assertEqualsWithDelta(0.801, $calculated['required_kg_by_material_id'][$yarnY->id], 0.0001);
+        $this->assertCount(2, $calculated['required_kg_by_material_id']);
+    }
+
+    /**
+     * S2-05-01: 登録1回と選んだ明細の実績を残す。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_records_start_header_and_selected_line_qtys(): void
+    {
+        $this->freezeRegistrationTime();
+
+        $single = $this->makeOneLineNeeded5Kg();
+        $order1 = $single['order'];
+        $before1 = $this->dataSnapshot();
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($order1), $this->selectedLineBody($order1, '0.50', self::REQUEST_ID_P)),
+            $order1,
+            $before1,
         );
 
-        $this->assertSame('', $result['message']);
-        $this->assertArrayNotHasKey('kind', $result);
-        $this->assertSame($calculated['required_kg_by_material_id'], $result['required_kg_by_material_id']);
-        $this->assertEqualsWithDelta(1.001, $result['required_kg_by_material_id'][$yarnX->id], 0.0001);
-        $this->assertEqualsWithDelta(0.801, $result['required_kg_by_material_id'][$yarnY->id], 0.0001);
-        $this->assertCount(2, $result['required_kg_by_material_id']);
-        $this->assertSame($before, $this->dataSnapshot());
+        $starts1 = GreigeProductionStart::query()->where('purchase_order_id', $order1->id)->get();
+        $this->assertCount(1, $starts1);
+        $this->assertSame(self::REQUEST_ID_P, $starts1[0]->request_id);
+        $this->assertSame('2026-12-16 14:00:00', $starts1[0]->created_at->format('Y-m-d H:i:s'));
+        $lines1 = GreigeProductionStartLine::query()
+            ->where('greige_production_start_id', $starts1[0]->id)
+            ->get();
+        $this->assertCount(1, $lines1);
+        $this->assertSame((int) $order1->lines[0]->id, (int) $lines1[0]->purchase_order_line_id);
+        $this->assertSame('0.50', (string) $lines1[0]->qty_tan);
+        $this->assertSame('2026-12-16 14:00:00', $lines1[0]->created_at->format('Y-m-d H:i:s'));
+
+        $sum = $this->makeSum1001KgOrder(1.002);
+        $order2 = $sum['order'];
+        $before2 = $this->dataSnapshot();
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($order2), $this->sum1001SelectedBody($order2, self::REQUEST_ID_Q)),
+            $order2,
+            $before2,
+        );
+
+        $starts2 = GreigeProductionStart::query()->where('purchase_order_id', $order2->id)->get();
+        $this->assertCount(1, $starts2);
+        $this->assertSame(self::REQUEST_ID_Q, $starts2[0]->request_id);
+        $this->assertSame('2026-12-16 14:00:00', $starts2[0]->created_at->format('Y-m-d H:i:s'));
+        $lines2 = GreigeProductionStartLine::query()
+            ->where('greige_production_start_id', $starts2[0]->id)
+            ->orderBy('purchase_order_line_id')
+            ->get();
+        $this->assertCount(2, $lines2);
+        $this->assertSame((int) $order2->lines[0]->id, (int) $lines2[0]->purchase_order_line_id);
+        $this->assertSame('0.25', (string) $lines2[0]->qty_tan);
+        $this->assertSame((int) $order2->lines[1]->id, (int) $lines2[1]->purchase_order_line_id);
+        $this->assertSame('0.25', (string) $lines2[1]->qty_tan);
+        $this->assertSame('2026-12-16 14:00:00', $lines2[0]->created_at->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-12-16 14:00:00', $lines2[1]->created_at->format('Y-m-d H:i:s'));
+        $this->assertSame(0, GreigeProductionStartLine::query()
+            ->where('purchase_order_line_id', $order2->lines[2]->id)
+            ->count());
+    }
+
+    /**
+     * S2-05-02: 確認済みの必要量で糸を消費する。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_consumes_yarn_by_confirmed_required_kg(): void
+    {
+        $this->freezeRegistrationTime();
+        $prepared = $this->makeSum1001KgOrder(1.002);
+        $order = $prepared['order'];
+        $yarnX = $prepared['yarnX'];
+        $yarnY = $prepared['yarnY'];
+        $stockXBefore = YarnInventory::effectiveStockKg((int) $yarnX->id);
+        $stockYBefore = YarnInventory::effectiveStockKg((int) $yarnY->id);
+        $existingMovementIds = YarnStockMovement::query()->orderBy('id')->pluck('id')->all();
+        $existingMovementQtys = YarnStockMovement::query()->orderBy('id')->pluck('qty_kg', 'id')->all();
+        $before = $this->dataSnapshot();
+
+        $selected = [
+            [
+                'purchase_order_line_id' => (int) $order->lines[0]->id,
+                'qty_tan' => '0.25',
+            ],
+            [
+                'purchase_order_line_id' => (int) $order->lines[1]->id,
+                'qty_tan' => '0.25',
+            ],
+        ];
+        $calculated = (new GreigeProductionStartRegistrar)->yarnRequirementsForLines($selected);
+
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($order), $this->sum1001SelectedBody($order, self::REQUEST_ID_P)),
+            $order,
+            $before,
+        );
+
+        $start = GreigeProductionStart::query()
+            ->where('purchase_order_id', $order->id)
+            ->where('request_id', self::REQUEST_ID_P)
+            ->firstOrFail();
+        $consumptions = YarnStockMovement::query()
+            ->where('movement_type', YarnMovementType::CONSUMPTION)
+            ->where('reference_type', YarnMovementReference::GREIGE_PRODUCTION_START)
+            ->where('reference_id', $start->id)
+            ->get();
+        $this->assertCount(2, $consumptions);
+        $byMaterial = [];
+        foreach ($consumptions as $row) {
+            $byMaterial[(int) $row->material_id] = $row;
+        }
+        $this->assertArrayHasKey((int) $yarnX->id, $byMaterial);
+        $this->assertArrayHasKey((int) $yarnY->id, $byMaterial);
+        $this->assertEqualsWithDelta(
+            -1 * $calculated['required_kg_by_material_id'][$yarnX->id],
+            (float) $byMaterial[(int) $yarnX->id]->qty_kg,
+            0.0001,
+        );
+        $this->assertEqualsWithDelta(-1.001, (float) $byMaterial[(int) $yarnX->id]->qty_kg, 0.0001);
+        $this->assertEqualsWithDelta(-0.801, (float) $byMaterial[(int) $yarnY->id]->qty_kg, 0.0001);
+        $this->assertSame('2026-12-16', $byMaterial[(int) $yarnX->id]->movement_date->toDateString());
+        $this->assertSame('2026-12-16', $byMaterial[(int) $yarnY->id]->movement_date->toDateString());
+        $this->assertEqualsWithDelta(1.001, $stockXBefore - YarnInventory::effectiveStockKg((int) $yarnX->id), 0.0001);
+        $this->assertEqualsWithDelta(0.801, $stockYBefore - YarnInventory::effectiveStockKg((int) $yarnY->id), 0.0001);
+        $this->assertSame(0, GreigeProductionStartLine::query()
+            ->where('purchase_order_line_id', $order->lines[2]->id)
+            ->count());
+        foreach ($existingMovementIds as $movementId) {
+            $fresh = YarnStockMovement::query()->findOrFail($movementId);
+            $this->assertEqualsWithDelta((float) $existingMovementQtys[$movementId], (float) $fresh->qty_kg, 0.0001);
+        }
+    }
+
+    /**
+     * S2-05-03: 対象の引当だけを消費と同じ量減らす。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_decreases_only_target_allocations_by_consumed_kg(): void
+    {
+        $orderA = $this->makeGreigeOrder();
+        $yarnXa = $this->createYarn('Y-X-');
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $orderA->id,
+            'material_id' => $yarnXa->id,
+            'qty_kg' => 2.000,
+        ]);
+        YarnAllocation::decreaseForProductionStart((int) $orderA->id, [(int) $yarnXa->id => 1.001]);
+        $remainingA = YarnAllocation::query()
+            ->where('purchase_order_id', $orderA->id)
+            ->where('material_id', $yarnXa->id)
+            ->first();
+        $this->assertNotNull($remainingA);
+        $this->assertEqualsWithDelta(0.999, (float) $remainingA->qty_kg, 0.0001);
+
+        $orderB = $this->makeGreigeOrder();
+        $yarnYb = $this->createYarn('Y-Y-');
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $orderB->id,
+            'material_id' => $yarnYb->id,
+            'qty_kg' => 0.801,
+        ]);
+        YarnAllocation::decreaseForProductionStart((int) $orderB->id, [(int) $yarnYb->id => 0.801]);
+        $this->assertNull(
+            YarnAllocation::query()
+                ->where('purchase_order_id', $orderB->id)
+                ->where('material_id', $yarnYb->id)
+                ->first(),
+        );
+
+        $orderC = $this->makeGreigeOrder();
+        $yarnC = $this->createYarn();
+        try {
+            YarnAllocation::decreaseForProductionStart((int) $orderC->id, [(int) $yarnC->id => 1.000]);
+            $this->fail('引当行が無いときは例外で止まる');
+        } catch (InvalidArgumentException) {
+        }
+        $this->assertSame(0, YarnAllocation::query()->where('purchase_order_id', $orderC->id)->count());
+
+        $orderD = $this->makeGreigeOrder();
+        $yarnXd = $this->createYarn('Y-X-');
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $orderD->id,
+            'material_id' => $yarnXd->id,
+            'qty_kg' => 1.000,
+        ]);
+        try {
+            YarnAllocation::decreaseForProductionStart((int) $orderD->id, [(int) $yarnXd->id => 5.000]);
+            $this->fail('引当が足りないときは例外で止まる');
+        } catch (InvalidArgumentException) {
+        }
+        $unchangedD = YarnAllocation::query()
+            ->where('purchase_order_id', $orderD->id)
+            ->where('material_id', $yarnXd->id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(1.000, (float) $unchangedD->qty_kg, 0.0001);
+
+        $prepared = $this->makeSum1001KgOrder(1.002);
+        $orderE = $prepared['order'];
+        $yarnX = $prepared['yarnX'];
+        $yarnY = $prepared['yarnY'];
+        YarnAllocation::query()
+            ->where('purchase_order_id', $orderE->id)
+            ->where('material_id', $yarnY->id)
+            ->update(['qty_kg' => 0.801]);
+        $yarnZ = $this->createYarn('Y-Z-');
+        $this->addStock($yarnZ, 1.000);
+        $allocationZ = YarnAllocation::query()->create([
+            'purchase_order_id' => $orderE->id,
+            'material_id' => $yarnZ->id,
+            'qty_kg' => 1.000,
+        ]);
+        $other = $this->makeGreigeOrder();
+        $allocationOther = YarnAllocation::query()->create([
+            'purchase_order_id' => $other->id,
+            'material_id' => $yarnX->id,
+            'qty_kg' => 3.000,
+        ]);
+        $allocationX = YarnAllocation::query()
+            ->where('purchase_order_id', $orderE->id)
+            ->where('material_id', $yarnX->id)
+            ->firstOrFail();
+        $allocationXId = (int) $allocationX->id;
+        $stockXBefore = YarnInventory::effectiveStockKg((int) $yarnX->id);
+        $stockYBefore = YarnInventory::effectiveStockKg((int) $yarnY->id);
+        $stockZBefore = YarnInventory::effectiveStockKg((int) $yarnZ->id);
+        $beforeE = $this->dataSnapshot();
+
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($orderE), $this->sum1001SelectedBody($orderE, self::REQUEST_ID_P)),
+            $orderE,
+            $beforeE,
+        );
+
+        $freshX = YarnAllocation::query()->find($allocationXId);
+        $this->assertNotNull($freshX);
+        $this->assertEqualsWithDelta(0.999, (float) $freshX->qty_kg, 0.0001);
+        $this->assertNull(
+            YarnAllocation::query()
+                ->where('purchase_order_id', $orderE->id)
+                ->where('material_id', $yarnY->id)
+                ->first(),
+        );
+        $freshZ = YarnAllocation::query()->find((int) $allocationZ->id);
+        $this->assertNotNull($freshZ);
+        $this->assertEqualsWithDelta(1.000, (float) $freshZ->qty_kg, 0.0001);
+        $freshOther = YarnAllocation::query()->find((int) $allocationOther->id);
+        $this->assertNotNull($freshOther);
+        $this->assertEqualsWithDelta(3.000, (float) $freshOther->qty_kg, 0.0001);
+        $this->assertEqualsWithDelta(1.001, $stockXBefore - YarnInventory::effectiveStockKg((int) $yarnX->id), 0.0001);
+        $this->assertEqualsWithDelta(0.801, $stockYBefore - YarnInventory::effectiveStockKg((int) $yarnY->id), 0.0001);
+        $this->assertEqualsWithDelta($stockZBefore, YarnInventory::effectiveStockKg((int) $yarnZ->id), 0.0001);
+    }
+
+    /**
+     * S2-05-04: 分割開始では今回分だけ追加する。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_split_start_adds_only_this_attempt(): void
+    {
+        $this->freezeRegistrationTime();
+        $prepared = $this->makeSplitAdditionalOrder();
+        $order = $prepared['order'];
+        $yarnX = $prepared['yarnX'];
+        $pastStart = $prepared['pastStart'];
+        $pastLine = GreigeProductionStartLine::query()
+            ->where('greige_production_start_id', $pastStart->id)
+            ->firstOrFail();
+        $pastLineId = (int) $pastLine->id;
+        $pastMovement = YarnStockMovement::query()
+            ->where('reference_type', YarnMovementReference::GREIGE_PRODUCTION_START)
+            ->where('reference_id', $pastStart->id)
+            ->firstOrFail();
+        $pastMovementId = (int) $pastMovement->id;
+        $receivingId = (int) $prepared['receiving']->id;
+        $receivingLineId = (int) $prepared['receivingLine']->id;
+        $receivingLineQty = (string) $prepared['receivingLine']->qty_tan;
+        $before = $this->dataSnapshot();
+
+        $this->get($this->startUrl($order))->assertOk();
+        $this->assertSucceeded(
+            $this->post($this->startStoreUrl($order), $this->startPostBody([
+                ['id' => (int) $order->lines[0]->id, 'qty' => '3.00', 'selected' => true],
+                ['id' => (int) $order->lines[1]->id, 'qty' => '1.00', 'selected' => false],
+                ['id' => (int) $order->lines[2]->id, 'qty' => '', 'selected' => false],
+            ], self::REQUEST_ID_Q)),
+            $order,
+            $before,
+        );
+
+        $starts = GreigeProductionStart::query()
+            ->where('purchase_order_id', $order->id)
+            ->orderBy('id')
+            ->get();
+        $this->assertCount(2, $starts);
+        $this->assertSame(self::REQUEST_ID_P, $starts[0]->request_id);
+        $this->assertSame(self::REQUEST_ID_Q, $starts[1]->request_id);
+        $freshPastLine = GreigeProductionStartLine::query()->findOrFail($pastLineId);
+        $this->assertSame('3.00', (string) $freshPastLine->qty_tan);
+        $linesA = GreigeProductionStartLine::query()
+            ->where('purchase_order_line_id', $order->lines[0]->id)
+            ->orderBy('id')
+            ->get();
+        $this->assertCount(2, $linesA);
+        $this->assertSame('3.00', (string) $linesA[0]->qty_tan);
+        $this->assertSame('3.00', (string) $linesA[1]->qty_tan);
+        $this->assertEqualsWithDelta(6.00, (float) $linesA[0]->qty_tan + (float) $linesA[1]->qty_tan, 0.0001);
+        $this->assertSame(0, GreigeProductionStartLine::query()
+            ->whereIn('purchase_order_line_id', [(int) $order->lines[1]->id, (int) $order->lines[2]->id])
+            ->count());
+
+        $freshPastMovement = YarnStockMovement::query()->findOrFail($pastMovementId);
+        $this->assertEqualsWithDelta(-30.000, (float) $freshPastMovement->qty_kg, 0.0001);
+        $newStart = GreigeProductionStart::query()
+            ->where('request_id', self::REQUEST_ID_Q)
+            ->firstOrFail();
+        $newConsumption = YarnStockMovement::query()
+            ->where('reference_type', YarnMovementReference::GREIGE_PRODUCTION_START)
+            ->where('reference_id', $newStart->id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(-30.000, (float) $newConsumption->qty_kg, 0.0001);
+        $this->assertEqualsWithDelta(20.000, YarnInventory::effectiveStockKg((int) $yarnX->id), 0.0001);
+        $allocation = YarnAllocation::query()
+            ->where('purchase_order_id', $order->id)
+            ->where('material_id', $yarnX->id)
+            ->firstOrFail();
+        $this->assertEqualsWithDelta(10.000, (float) $allocation->qty_kg, 0.0001);
+
+        $freshLine = $order->lines[0]->fresh();
+        $this->assertSame('10.00', (string) $freshLine->qty_tan);
+        $this->assertSame('2.00', (string) $freshLine->received_qty_tan);
+        $this->assertNotNull(Receiving::query()->find($receivingId));
+        $freshReceivingLine = ReceivingLine::query()->findOrFail($receivingLineId);
+        $this->assertSame($receivingLineQty, (string) $freshReceivingLine->qty_tan);
+        $this->assertSame('2.00', (string) $freshReceivingLine->qty_tan);
+    }
+
+    /**
+     * S2-05-05: 成功を発注詳細で伝える。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_reports_success_on_purchase_show(): void
+    {
+        $prepared = $this->makeOneLineNeeded5Kg();
+        $order = $prepared['order'];
+        $response = $this->post(
+            $this->startStoreUrl($order),
+            $this->selectedLineBody($order, '0.50', self::REQUEST_ID_P),
+        );
+        $response->assertRedirect(route('purchases.show', $order->id));
+        $response->assertSessionHas('success', self::SUCCESS_MESSAGE);
+
+        $detail = $this->get(route('purchases.show', $order->id));
+        $detail->assertOk();
+        $html = $detail->getContent();
+        $this->assertStringContainsString(self::SUCCESS_MESSAGE, $html);
+        $this->assertStringNotContainsString(self::A_HEADER, $html);
+        $this->assertStringNotContainsString(self::B_MESSAGE, $html);
+        $this->assertStringNotContainsString(self::D_MESSAGE, $html);
+    }
+
+    /**
+     * S2-05-06: 引当がない・足りないときはDで止める。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_stops_as_d_when_allocation_is_missing_or_short(): void
+    {
+        $caseA = $this->makeLength40PartialStart($this->newRequestId());
+        $this->addStock($caseA['yarn'], 5.000);
+        $beforeA = $this->dataSnapshot();
+        $existingStartA = GreigeProductionStart::query()
+            ->where('purchase_order_id', $caseA['order']->id)
+            ->firstOrFail();
+        $existingLineA = GreigeProductionStartLine::query()
+            ->where('greige_production_start_id', $existingStartA->id)
+            ->firstOrFail();
+        $existingLineAId = (int) $existingLineA->id;
+        $responseA = $this->post(
+            $this->startStoreUrl($caseA['order']),
+            $this->selectedLineBody($caseA['order'], '0.50', self::REQUEST_ID_P),
+        );
+        $responseA->assertOk();
+        $htmlA = $responseA->getContent();
+        $this->assertStringContainsString(self::D_HEADER, $htmlA);
+        $this->assertStringNotContainsString(self::A_HEADER, $htmlA);
+        $this->assertStringNotContainsString(self::B_MESSAGE, $htmlA);
+        $this->assertStringNotContainsString('field-error', $htmlA);
+        $this->assertNoYarnBreakdown($htmlA);
+        $this->assertStringContainsString('value="'.self::REQUEST_ID_P.'"', $htmlA);
+        $this->assertStringContainsString('value="0.50"', $htmlA);
+        $this->assertMatchesRegularExpression('/name="lines\[0\]\[selected\]"[^>]*checked/', $htmlA);
+        $this->assertSame($beforeA, $this->dataSnapshot());
+        $this->assertSame($existingLineAId, (int) GreigeProductionStartLine::query()->findOrFail($existingLineAId)->id);
+        $this->assertSame('3.00', (string) GreigeProductionStartLine::query()->findOrFail($existingLineAId)->qty_tan);
+
+        $caseB = $this->makeLength40PartialStart($this->newRequestId());
+        $this->addStock($caseB['yarn'], 5.000);
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $caseB['order']->id,
+            'material_id' => $caseB['yarn']->id,
+            'qty_kg' => 1.000,
+        ]);
+        $beforeB = $this->dataSnapshot();
+        $existingStartB = GreigeProductionStart::query()
+            ->where('purchase_order_id', $caseB['order']->id)
+            ->firstOrFail();
+        $existingLineB = GreigeProductionStartLine::query()
+            ->where('greige_production_start_id', $existingStartB->id)
+            ->firstOrFail();
+        $existingLineBId = (int) $existingLineB->id;
+        $responseB = $this->post(
+            $this->startStoreUrl($caseB['order']),
+            $this->selectedLineBody($caseB['order'], '0.50', self::REQUEST_ID_Q),
+        );
+        $responseB->assertOk();
+        $htmlB = $responseB->getContent();
+        $this->assertStringContainsString(self::D_HEADER, $htmlB);
+        $this->assertStringNotContainsString(self::A_HEADER, $htmlB);
+        $this->assertStringNotContainsString(self::B_MESSAGE, $htmlB);
+        $this->assertStringNotContainsString('field-error', $htmlB);
+        $this->assertNoYarnBreakdown($htmlB);
+        $this->assertStringContainsString('value="'.self::REQUEST_ID_Q.'"', $htmlB);
+        $this->assertStringContainsString('value="0.50"', $htmlB);
+        $this->assertMatchesRegularExpression('/name="lines\[0\]\[selected\]"[^>]*checked/', $htmlB);
+        $this->assertSame($beforeB, $this->dataSnapshot());
+        $this->assertSame($existingLineBId, (int) GreigeProductionStartLine::query()->findOrFail($existingLineBId)->id);
+        $this->assertSame('3.00', (string) GreigeProductionStartLine::query()->findOrFail($existingLineBId)->qty_tan);
     }
 
     /**
@@ -944,13 +1404,17 @@ class GreigeProductionStartStoreTest extends TestCase
      *
      * @param  PurchaseOrder  $order  明細が1件以上ある発注
      * @param  string  $qty  今回開始
+     * @param  string  $requestId  印。省略時は印P
      * @return array<string, mixed> POST 本文
      */
-    private function selectedLineBody(PurchaseOrder $order, string $qty): array
-    {
+    private function selectedLineBody(
+        PurchaseOrder $order,
+        string $qty,
+        string $requestId = self::REQUEST_ID_P,
+    ): array {
         return $this->startPostBody([
             ['id' => (int) $order->lines->first()->id, 'qty' => $qty, 'selected' => true],
-        ]);
+        ], $requestId);
     }
 
     /**
@@ -1009,23 +1473,63 @@ class GreigeProductionStartStoreTest extends TestCase
     }
 
     /**
-     * 通過であり、A／B／D にも保存にもしないことを確認する。
+     * 成功であり、同じ発注の詳細へ戻り、データが増えることを確認する。
      *
      * @param  TestResponse  $response  POST の応答
+     * @param  PurchaseOrder  $order  対象発注。詳細 URL の発注 ID に使う
      * @param  array<string, mixed>  $before  操作前の件数と値
      * @return void 合否は PHPUnit のアサーションで判定する
      */
-    private function assertPassed(TestResponse $response, array $before): void
+    private function assertSucceeded(TestResponse $response, PurchaseOrder $order, array $before): void
     {
-        $response->assertOk();
-        $html = $response->getContent();
-        $this->assertStringNotContainsString(self::A_HEADER, $html);
-        $this->assertStringNotContainsString(self::A_NONE, $html);
-        $this->assertStringNotContainsString(self::A_FORMAT, $html);
-        $this->assertStringNotContainsString('反以下で入力してください', $html);
-        $this->assertStringNotContainsString(self::B_MESSAGE, $html);
-        $this->assertStringNotContainsString(self::D_MESSAGE, $html);
-        $this->assertSame($before, $this->dataSnapshot());
+        $response->assertRedirect(route('purchases.show', $order->id));
+        $response->assertSessionHas('success', self::SUCCESS_MESSAGE);
+        $this->assertNotSame($before, $this->dataSnapshot());
+    }
+
+    /**
+     * まだ使っていない印を返す。
+     *
+     * 同じテストで成功を複数回書くとき、印の重複禁止に当たらないようにする。
+     *
+     * @return string  UUID 文字列
+     */
+    private function newRequestId(): string
+    {
+        return (string) Str::uuid();
+    }
+
+    /**
+     * ⑤で時刻固定と書いてあるときのサーバ時刻にする。
+     *
+     * created_at は 2026-12-16 14:00:00。消費日は BusinessDate::today() が見る日付。
+     *
+     * @return void 以降の now と登録日を固定する
+     */
+    private function freezeRegistrationTime(): void
+    {
+        config()->set('business.fixed_date', '2026-12-16');
+        $this->travelTo('2026-12-16 14:00:00');
+    }
+
+    /**
+     * S2-03-10 用。明細Aの開始可能が 5.00 反の生機発注を返す。
+     *
+     * @return PurchaseOrder  レシピと足りる実在庫・引当付きの発注
+     */
+    private function makeOrderWithLineARemainingFive(): PurchaseOrder
+    {
+        $order = $this->makeOrder(PurchaseOrderType::GREIGE, PurchaseOrderStatus::ORDERED, [
+            ['qty_tan' => '10.00'],
+            ['qty_tan' => '8.00'],
+        ]);
+        $this->addStartQty($order, $order->lines[0], '3.00', $this->newRequestId());
+        $this->addStartQty($order, $order->lines[0], '2.00', $this->newRequestId());
+        $this->addStartQty($order, $order->lines[1], '1.00', $this->newRequestId());
+        $order = $order->fresh(['lines.greige']);
+        $this->addRecipesWithEnoughStock($order);
+
+        return $order;
     }
 
     /**
@@ -1146,6 +1650,16 @@ class GreigeProductionStartStoreTest extends TestCase
         ]);
         $this->addStock($yarnX, $yarnXStockKg);
         $this->addStock($yarnY, 1.000);
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $order->id,
+            'material_id' => $yarnX->id,
+            'qty_kg' => 2.000,
+        ]);
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $order->id,
+            'material_id' => $yarnY->id,
+            'qty_kg' => 2.000,
+        ]);
 
         return [
             'order' => $order->fresh(['lines.greige']),
@@ -1158,15 +1672,16 @@ class GreigeProductionStartStoreTest extends TestCase
      * 合算1.001kg で A・B を選び、C は数量だけ残す送信本文を返す。
      *
      * @param  PurchaseOrder  $order  明細3件の発注
+     * @param  string  $requestId  印。省略時は印P
      * @return array<string, mixed> POST 本文
      */
-    private function sum1001SelectedBody(PurchaseOrder $order): array
+    private function sum1001SelectedBody(PurchaseOrder $order, string $requestId = self::REQUEST_ID_P): array
     {
         return $this->startPostBody([
             ['id' => (int) $order->lines[0]->id, 'qty' => '0.25', 'selected' => true],
             ['id' => (int) $order->lines[1]->id, 'qty' => '0.25', 'selected' => true],
             ['id' => (int) $order->lines[2]->id, 'qty' => '1.00', 'selected' => false],
-        ], self::REQUEST_ID_P);
+        ], $requestId);
     }
 
     /**
@@ -1193,6 +1708,103 @@ class GreigeProductionStartStoreTest extends TestCase
         return [
             'order' => $order->fresh(['lines.greige']),
             'yarn' => $yarn,
+        ];
+    }
+
+    /**
+     * ⑤の「1明細・必要5kg」を返す。開始実績は無い。
+     *
+     * @return array{order: PurchaseOrder, yarn: Material}  発注とレシピの糸
+     */
+    private function makeOneLineNeeded5Kg(): array
+    {
+        $order = $this->makeGreigeOrder();
+        $line = $order->lines[0];
+        $line->meters_per_tan = 40;
+        $line->save();
+        $line->greige->meters_per_tan = 100;
+        $line->greige->save();
+
+        $yarn = $this->createYarn();
+        $this->attachRecipe($line->greige, 0.2500, [
+            ['material' => $yarn, 'qty_per_m' => 0.2000],
+        ]);
+        $this->addStock($yarn, 10.000);
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $order->id,
+            'material_id' => $yarn->id,
+            'qty_kg' => 10.000,
+        ]);
+
+        return [
+            'order' => $order->fresh(['lines.greige']),
+            'yarn' => $yarn,
+        ];
+    }
+
+    /**
+     * ⑤の「分割追加」を返す。印Pの開始・消費・入荷済みを含む。
+     *
+     * @return array{
+     *     order: PurchaseOrder,
+     *     yarnX: Material,
+     *     pastStart: GreigeProductionStart,
+     *     receiving: Receiving,
+     *     receivingLine: ReceivingLine
+     * }  発注と過去分
+     */
+    private function makeSplitAdditionalOrder(): array
+    {
+        $order = $this->makeOrder(PurchaseOrderType::GREIGE, PurchaseOrderStatus::ORDERED, [
+            ['qty_tan' => '10.00', 'received_qty_tan' => '2.00'],
+            ['qty_tan' => '8.00'],
+            ['qty_tan' => '5.00'],
+        ]);
+        foreach ($order->lines as $line) {
+            $line->meters_per_tan = 40;
+            $line->save();
+        }
+
+        $yarnX = $this->createYarn('Y-X-');
+        $this->attachRecipe($order->lines[0]->greige, 0.2500, [
+            ['material' => $yarnX, 'qty_per_m' => 0.2000],
+        ]);
+        $this->addStartQty($order, $order->lines[0], '3.00', self::REQUEST_ID_P);
+        $pastStart = GreigeProductionStart::query()
+            ->where('purchase_order_id', $order->id)
+            ->where('request_id', self::REQUEST_ID_P)
+            ->firstOrFail();
+        $this->addStock($yarnX, 80.000);
+        YarnStockMovementRecorder::recordProductionStartConsumption(
+            $pastStart,
+            (int) $yarnX->id,
+            30.000,
+            '2026-12-01',
+        );
+        YarnAllocation::query()->create([
+            'purchase_order_id' => $order->id,
+            'material_id' => $yarnX->id,
+            'qty_kg' => 40.000,
+        ]);
+        $receiving = Receiving::query()->create([
+            'code' => 'RCV-S2-'.bin2hex(random_bytes(3)),
+            'received_date' => '2026-12-01',
+        ]);
+        $receivingLine = ReceivingLine::query()->create([
+            'receiving_id' => $receiving->id,
+            'purchase_order_line_id' => $order->lines[0]->id,
+            'line_no' => 1,
+            'qty_tan' => '2.00',
+            'qty_m' => 80,
+            'qty_kg' => 0,
+        ]);
+
+        return [
+            'order' => $order->fresh(['lines.greige']),
+            'yarnX' => $yarnX,
+            'pastStart' => $pastStart,
+            'receiving' => $receiving,
+            'receivingLine' => $receivingLine,
         ];
     }
 
@@ -1255,7 +1867,7 @@ class GreigeProductionStartStoreTest extends TestCase
     }
 
     /**
-     * ③の通過テスト用に、各生機へレシピと足りる実在庫を付ける。
+     * ③の通過テスト用に、各生機へレシピと足りる実在庫・引当を付ける。
      *
      * @param  PurchaseOrder  $order  生機発注。明細の生機ごとに付ける
      * @return void 行の追加だけ行う
@@ -1289,6 +1901,11 @@ class GreigeProductionStartStoreTest extends TestCase
                 10000.0,
                 '2026-12-01',
             );
+            YarnAllocation::query()->create([
+                'purchase_order_id' => $order->id,
+                'material_id' => $material->id,
+                'qty_kg' => 10000.0,
+            ]);
         }
     }
 

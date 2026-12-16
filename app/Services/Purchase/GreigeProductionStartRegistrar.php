@@ -3,10 +3,14 @@
 namespace App\Services\Purchase;
 
 use App\Models\Master\Material;
+use App\Models\Purchase\GreigeProductionStart;
+use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Recipe\GreigeRecipe;
 use App\Models\Yarn\YarnAllocation;
+use App\Services\Yarn\YarnStockMovementRecorder;
+use App\Support\Core\BusinessDate;
 use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Qty\QtyHelper;
 use App\Support\Yarn\YarnInventory;
@@ -17,8 +21,8 @@ use Throwable;
  * 生機の生産開始を登録する本体。公開は register 1つ。
  *
  * 窓口が対象と選んだ行だけを渡す。許可外・対象外はこのクラスに来ない。
- * 選択・数量で止まったら kind=A。通ったら必要量を出し、実在庫と比べる。足りなければ B。出せなければ D。
- * 入口の可否 canOpenStart は使わない。保存は⑤。
+ * 同じ印の成功済みは先頭で見て ok。選択・数量で止まったら kind=A。通ったら必要量を出し、実在庫と比べる。足りなければ B。出せなければ D。
+ * 足りれば登録1回・実績・消費・引当減らしを書いて ok。入口の可否 canOpenStart は使わない。
  */
 class GreigeProductionStartRegistrar
 {
@@ -26,27 +30,39 @@ class GreigeProductionStartRegistrar
      * 選んだ明細と今回開始を受け取り、認められるか判定してから後続へ進める。
      *
      * 処理の流れ:
-     * 1. 選んだ行が 0 件なら A（欄の理由なし）
-     * 2. 同じ明細IDが2件以上なら A（合算しない）
-     * 3. 各行の今回開始を文字列のまま見て、数字でなければ形式の A
-     * 4. 数字なら 0.25反刻みかを見て、登録時点の開始可能と比べる
-     * 5. 形式・上限の不備が1件でもあれば全体 A。通ったら必要量を計算する。出せなければ D
-     * 6. 発注・糸マスタ・引当を止め、実在庫と比べる。不足なら B。足りても保存しない
+     * 1. 同じ発注×同じ印の登録1回があれば ok（判定も書き込みもしない）
+     * 2. 選んだ行が 0 件なら A（欄の理由なし）
+     * 3. 同じ明細IDが2件以上なら A（合算しない）
+     * 4. 各行の今回開始を文字列のまま見て、数字でなければ形式の A
+     * 5. 数字なら 0.25反刻みかを見て、登録時点の開始可能と比べる
+     * 6. 形式・上限の不備が1件でもあれば全体 A。通ったら必要量を計算する。出せなければ D
+     * 7. 発注・糸マスタ・引当を止め、実在庫と比べる。不足なら B。足りれば登録1回・実績・消費・引当減らしを書いて ok
      *
      * @param  int  $purchaseOrderId  URL の発注 ID。対象判定済みの生機発注。糸の確認で使う
-     * @param  string  $requestId  画面の印（UUID文字列）。表へはまだ書かない
+     * @param  string  $requestId  画面の印（UUID文字列）。成功済みの確認と、登録1回の行に書く
      * @param  list<array{purchase_order_line_id: int, qty_tan: mixed}>  $lines  選んだ行だけ。今回開始は文字列のまま
      * @return array{
-     *     kind?: string,
+     *     kind: string,
      *     message: string,
      *     line_errors: array<int, string>,
      *     yarn_shortages?: list<array{material_sku: string, required_kg: float, stock_kg: float, shortage_kg: float}>,
-     *     yarn_shortage_by_sku?: array<string, array<string, float>>,
-     *     required_kg_by_material_id?: array<int, float>
-     * }  A／B／D の案内。通過は案内を空にし、判定に使った必要kgを残す
+     *     yarn_shortage_by_sku?: array<string, array<string, float>>
+     * }  成功と同じ印は kind=ok。A／B／D の案内
      */
     public function register(int $purchaseOrderId, string $requestId, array $lines): array
     {
+        $alreadyStarted = GreigeProductionStart::query()
+            ->where('purchase_order_id', $purchaseOrderId)
+            ->where('request_id', $requestId)
+            ->exists();
+        if ($alreadyStarted) {
+            return [
+                'kind' => 'ok',
+                'message' => '生産開始は既に登録されています。',
+                'line_errors' => [],
+            ];
+        }
+
         if (count($lines) === 0) {
             return [
                 'kind' => 'A',
@@ -164,14 +180,37 @@ class GreigeProductionStartRegistrar
                 ];
             }
 
+            $start = GreigeProductionStart::query()->create([
+                'request_id' => $requestId,
+                'purchase_order_id' => $purchaseOrderId,
+            ]);
+
+            foreach ($lines as $row) {
+                GreigeProductionStartLine::query()->create([
+                    'greige_production_start_id' => $start->id,
+                    'purchase_order_line_id' => $row['purchase_order_line_id'],
+                    'qty_tan' => $row['qty_tan'],
+                ]);
+            }
+
+            $registeredOn = BusinessDate::today();
+            foreach ($requiredKgByMaterialId as $materialId => $requiredKg) {
+                YarnStockMovementRecorder::recordProductionStartConsumption(
+                    $start,
+                    (int) $materialId,
+                    $requiredKg,
+                    $registeredOn,
+                );
+            }
+
+            YarnAllocation::decreaseForProductionStart($purchaseOrderId, $requiredKgByMaterialId);
+
             DB::commit();
 
             return [
-                'message' => '',
+                'kind' => 'ok',
+                'message' => '生産開始を登録しました。',
                 'line_errors' => [],
-                'yarn_shortages' => [],
-                'yarn_shortage_by_sku' => [],
-                'required_kg_by_material_id' => $requiredKgByMaterialId,
             ];
         } catch (Throwable) {
             if (DB::transactionLevel() > 0) {

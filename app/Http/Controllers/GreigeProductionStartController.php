@@ -20,7 +20,7 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  * 出す数量は決まり役 forLine を使い、足し算はしない。
  * POST は許可済みのうち selected がある行だけを本体へ。選択・数量の判定は本体。
  * 入口の可否 canOpenStart は登録では使わない。
- * A／B／D は GET に戻さず、送られた印と入力を残して同じ画面に出す。
+ * kind が ok なら発注詳細へ。A／B／D は GET に戻さず、送られた印と入力を残して同じ画面に出す。
  * D は一文だけ。数量欄の赤枠と糸の表は出さない。
  * B の糸の表は、本体から渡された不足配列だけを出す。画面で計算しない。
  */
@@ -57,13 +57,14 @@ class GreigeProductionStartController extends Controller
      * 1. FormRequest が許可外を拒否したあと、発注を表から読む。無ければ 404
      * 2. 生機でない、または下書き／キャンセル済みなら対象外（A／B／D にしない）
      * 3. selected が 1 の行だけを抜き、明細がその発注のものであるかを見る。混ざっていれば全体を対象外
-     * 4. 対象なら、明細ID と今回開始だけを本体へ渡す。選択・数量の判定は本体。保存はしない
-     * 5. kind が B または D なら、同じ開始画面に案内・欄の理由・糸の不足を渡す。D は一文だけ
+     * 4. 対象なら、明細ID と今回開始だけを本体へ渡す。選択・数量の判定は本体
+     * 5. kind が ok なら、本体の案内を success に載せて発注詳細へ
+     * 6. それ以外は同じ開始画面に案内・欄の理由・糸の不足を渡す。D は一文だけ
      *
      * @param  StoreGreigeProductionStartRequest  $request  許可済みの POST。印と明細行を読む
      * @param  GreigeProductionStartRegistrar  $registrar  本体。対象外のときは呼ばない
      * @param  int  $purchase  URL の発注 ID
-     * @return View  同じ開始画面。印は送られた値。案内があるときだけ出す
+     * @return View|RedirectResponse  成功は発注詳細。A／B／D は同じ開始画面
      *
      * @throws HttpException  対象外のとき 403。許可外と同じく A／B／D にはしない
      */
@@ -71,7 +72,7 @@ class GreigeProductionStartController extends Controller
         StoreGreigeProductionStartRequest $request,
         GreigeProductionStartRegistrar $registrar,
         int $purchase,
-    ): View {
+    ): View|RedirectResponse {
         $order = PurchaseOrder::query()->findOrFail($purchase);
 
         if (! $this->isGreigeStartTarget($order)) {
@@ -85,6 +86,12 @@ class GreigeProductionStartController extends Controller
 
         $requestId = (string) $request->input('request_id', '');
         $result = $registrar->register((int) $order->id, $requestId, $selected);
+
+        if ($result['kind'] === 'ok') {
+            return redirect()
+                ->route('purchases.show', $order->id)
+                ->with('success', $result['message']);
+        }
 
         return $this->startScreenView(
             $order,
