@@ -20,7 +20,9 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  * 出す数量は決まり役 forLine を使い、足し算はしない。
  * POST は許可済みのうち selected がある行だけを本体へ。選択・数量の判定は本体。
  * 入口の可否 canOpenStart は登録では使わない。
- * A は GET に戻さず、送られた印と入力を残して同じ画面に出す。
+ * A／B／D は GET に戻さず、送られた印と入力を残して同じ画面に出す。
+ * D は一文だけ。数量欄の赤枠と糸の表は出さない。
+ * B の糸の表は、本体から渡された不足配列だけを出す。画面で計算しない。
  */
 class GreigeProductionStartController extends Controller
 {
@@ -56,12 +58,12 @@ class GreigeProductionStartController extends Controller
      * 2. 生機でない、または下書き／キャンセル済みなら対象外（A／B／D にしない）
      * 3. selected が 1 の行だけを抜き、明細がその発注のものであるかを見る。混ざっていれば全体を対象外
      * 4. 対象なら、明細ID と今回開始だけを本体へ渡す。選択・数量の判定は本体。保存はしない
-     * 5. 本体の案内が空でなければ A。同じ画面に一文と欄の理由を出す。印と送った入力は残す
+     * 5. kind が B または D なら、同じ開始画面に案内・欄の理由・糸の不足を渡す。D は一文だけ
      *
      * @param  StoreGreigeProductionStartRequest  $request  許可済みの POST。印と明細行を読む
      * @param  GreigeProductionStartRegistrar  $registrar  本体。対象外のときは呼ばない
      * @param  int  $purchase  URL の発注 ID
-     * @return View  同じ開始画面。印は送られた値。案内があるときだけ A として出す
+     * @return View  同じ開始画面。印は送られた値。案内があるときだけ出す
      *
      * @throws HttpException  対象外のとき 403。許可外と同じく A／B／D にはしない
      */
@@ -90,6 +92,8 @@ class GreigeProductionStartController extends Controller
             $result['message'],
             $result['line_errors'],
             (array) $request->input('lines', []),
+            $result['yarn_shortages'] ?? [],
+            $result['yarn_shortage_by_sku'] ?? [],
         );
     }
 
@@ -172,16 +176,19 @@ class GreigeProductionStartController extends Controller
     }
 
     /**
-     * 開始画面の Blade に、発注・明細数量・印と、A の案内を渡す。
+     * 開始画面の Blade に、発注・明細数量・印と、案内を渡す。
      *
      * GET は新しい印。POST は送られてきた印と入力を入れる。数量の足し算はしない。
-     * 案内が空のときは A として出さない（通過の仮置きも案内は空）。
+     * 案内が空のときは出さない。D では欄の理由と糸の不足は空のまま渡す（赤枠も糸の表も出さない）。
+     * B の表は渡された yarnShortages と yarnShortageBySku だけを出す。
      *
      * @param  PurchaseOrder  $order  画面に出す発注。発注先と明細の生機を読む
      * @param  string  $requestId  hidden に入れる印。表には書かない
-     * @param  string  $errorMessage  A の上部一文。空なら案内を出さない
+     * @param  string  $errorMessage  上部の一文。空なら案内を出さない
      * @param  array<int, string>  $lineErrors  明細の内部ID => 欄の理由。無ければ空
      * @param  array<int|string, mixed>  $postedLines  送られてきた lines。GET なら空
+     * @param  list<array{material_sku: string, required_kg: float, stock_kg: float, shortage_kg: float}>  $yarnShortages  不足した糸。D は空
+     * @param  array<string, array<string, float>>  $yarnShortageBySku  生機品番ごとの丸め前 kg。D は空
      * @return View  生産開始登録画面
      */
     private function startScreenView(
@@ -190,6 +197,8 @@ class GreigeProductionStartController extends Controller
         string $errorMessage = '',
         array $lineErrors = [],
         array $postedLines = [],
+        array $yarnShortages = [],
+        array $yarnShortageBySku = [],
     ): View {
         $order->loadMissing(['supplier', 'lines.greige']);
 
@@ -200,6 +209,8 @@ class GreigeProductionStartController extends Controller
             'errorMessage' => $errorMessage,
             'lineErrors' => $lineErrors,
             'postedLines' => $postedLines,
+            'yarnShortages' => $yarnShortages,
+            'yarnShortageBySku' => $yarnShortageBySku,
         ]);
     }
 

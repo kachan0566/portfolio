@@ -2,15 +2,22 @@
 
 namespace App\Services\Purchase;
 
+use App\Models\Master\Material;
+use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
+use App\Models\Recipe\GreigeRecipe;
+use App\Models\Yarn\YarnAllocation;
 use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Qty\QtyHelper;
+use App\Support\Yarn\YarnInventory;
+use Illuminate\Support\Facades\DB;
+use Throwable;
 
 /**
  * 生機の生産開始を登録する本体。公開は register 1つ。
  *
  * 窓口が対象と選んだ行だけを渡す。許可外・対象外はこのクラスに来ない。
- * 選択・数量で止まったら kind=A。通ったら同じメソッドの糸の確認へ進む（いまは未実装）。
+ * 選択・数量で止まったら kind=A。通ったら必要量を出し、実在庫と比べる。足りなければ B。出せなければ D。
  * 入口の可否 canOpenStart は使わない。保存は⑤。
  */
 class GreigeProductionStartRegistrar
@@ -23,12 +30,20 @@ class GreigeProductionStartRegistrar
      * 2. 同じ明細IDが2件以上なら A（合算しない）
      * 3. 各行の今回開始を文字列のまま見て、数字でなければ形式の A
      * 4. 数字なら 0.25反刻みかを見て、登録時点の開始可能と比べる
-     * 5. 形式・上限の不備が1件でもあれば全体 A。通ったら保存せず、糸の確認の位置へ進む
+     * 5. 形式・上限の不備が1件でもあれば全体 A。通ったら必要量を計算する。出せなければ D
+     * 6. 発注・糸マスタ・引当を止め、実在庫と比べる。不足なら B。足りても保存しない
      *
      * @param  int  $purchaseOrderId  URL の発注 ID。対象判定済みの生機発注。糸の確認で使う
      * @param  string  $requestId  画面の印（UUID文字列）。表へはまだ書かない
      * @param  list<array{purchase_order_line_id: int, qty_tan: mixed}>  $lines  選んだ行だけ。今回開始は文字列のまま
-     * @return array{kind: string, message: string, line_errors: array<int, string>}  A のとき案内と欄の理由。通過は案内を空にする
+     * @return array{
+     *     kind?: string,
+     *     message: string,
+     *     line_errors: array<int, string>,
+     *     yarn_shortages?: list<array{material_sku: string, required_kg: float, stock_kg: float, shortage_kg: float}>,
+     *     yarn_shortage_by_sku?: array<string, array<string, float>>,
+     *     required_kg_by_material_id?: array<int, float>
+     * }  A／B／D の案内。通過は案内を空にし、判定に使った必要kgを残す
      */
     public function register(int $purchaseOrderId, string $requestId, array $lines): array
     {
@@ -85,13 +100,177 @@ class GreigeProductionStartRegistrar
             ];
         }
 
-        // 数量まで通った。次は糸の確認（未実装）。$purchaseOrderId・$requestId・$lines を渡す呼び出しに置き換える。保存しない。ok にしない。
-        unset($purchaseOrderId, $requestId, $lines);
+        $yarnResult = $this->yarnRequirementsForLines($lines);
+        if ($yarnResult['kind'] === 'D') {
+            return [
+                'kind' => 'D',
+                'message' => '登録できませんでした。内容は変わっていません。もう一度「生産開始登録」を押してください。',
+                'line_errors' => [],
+                'yarn_shortages' => [],
+                'yarn_shortage_by_sku' => [],
+            ];
+        }
+
+        $requiredKgByMaterialId = $yarnResult['required_kg_by_material_id'];
+        $unroundedKgByGreigeSkuAndMaterialSku = $yarnResult['unrounded_kg_by_greige_sku_and_material_sku'];
+
+        try {
+            DB::beginTransaction();
+
+            PurchaseOrder::query()->lockForUpdate()->find($purchaseOrderId);
+
+            $materialIds = array_keys($requiredKgByMaterialId);
+            sort($materialIds);
+            Material::query()->whereIn('id', $materialIds)->orderBy('id')->lockForUpdate()->get();
+
+            YarnAllocation::query()->where('purchase_order_id', $purchaseOrderId)->lockForUpdate()->get();
+
+            $yarnShortages = [];
+            $shortageMaterialSkus = [];
+
+            foreach ($requiredKgByMaterialId as $materialId => $requiredKg) {
+                $stockKg = YarnInventory::effectiveStockKg((int) $materialId);
+                if ($requiredKg > $stockKg) {
+                    $material = Material::query()->find($materialId);
+                    $materialSku = $material->sku;
+                    $yarnShortages[] = [
+                        'material_sku' => $materialSku,
+                        'required_kg' => $requiredKg,
+                        'stock_kg' => $stockKg,
+                        'shortage_kg' => $requiredKg - $stockKg,
+                    ];
+                    $shortageMaterialSkus[] = $materialSku;
+                }
+            }
+
+            if ($yarnShortages !== []) {
+                $yarnShortageBySku = [];
+                foreach ($unroundedKgByGreigeSkuAndMaterialSku as $greigeSku => $byMaterialSku) {
+                    foreach ($byMaterialSku as $materialSku => $unroundedKg) {
+                        if (in_array($materialSku, $shortageMaterialSkus, true)) {
+                            $yarnShortageBySku[$greigeSku][$materialSku] = $unroundedKg;
+                        }
+                    }
+                }
+
+                DB::rollBack();
+
+                return [
+                    'kind' => 'B',
+                    'message' => '糸在庫が不足しています。今回の登録は全件中止されました。開始数量を修正して再登録してください。',
+                    'line_errors' => [],
+                    'yarn_shortages' => $yarnShortages,
+                    'yarn_shortage_by_sku' => $yarnShortageBySku,
+                ];
+            }
+
+            DB::commit();
+
+            return [
+                'message' => '',
+                'line_errors' => [],
+                'yarn_shortages' => [],
+                'yarn_shortage_by_sku' => [],
+                'required_kg_by_material_id' => $requiredKgByMaterialId,
+            ];
+        } catch (Throwable) {
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            return [
+                'kind' => 'D',
+                'message' => '登録できませんでした。内容は変わっていません。もう一度「生産開始登録」を押してください。',
+                'line_errors' => [],
+                'yarn_shortages' => [],
+                'yarn_shortage_by_sku' => [],
+            ];
+        }
+    }
+
+    /**
+     * 選んだ明細の今回開始から、糸ごとの必要kgを出す。表には書かない。
+     *
+     * 処理の流れ:
+     * 1. 各行で発注明細の長さとレシピを読む。明細・長さ・レシピ・糸が欠けていれば D
+     * 2. まだ丸めずに qty_per_m × 見積m × (1 + ロス率) を、糸IDごと・品番ごとに足す
+     * 3. 糸IDごとに足したあと小数第3位に丸める。0.000 なら D
+     *
+     * @param  list<array{purchase_order_line_id: int, qty_tan: mixed}>  $lines  選んだ行。今回開始はそのまま
+     * @return array{
+     *     kind: 'ok'|'D',
+     *     required_kg_by_material_id: array<int, float>,
+     *     unrounded_kg_by_greige_sku_and_material_sku: array<string, array<string, float>>
+     * }  ok のとき糸ごとの必要kg。出せなければ D で中身は空
+     */
+    public function yarnRequirementsForLines(array $lines): array
+    {
+        $sumsByMaterialId = [];
+        $unroundedKgByGreigeSkuAndMaterialSku = [];
+
+        foreach ($lines as $row) {
+            $orderLine = PurchaseOrderLine::query()->find($row['purchase_order_line_id']);
+            $qtyTan = (float) $row['qty_tan'];
+            if ($orderLine === null || $orderLine->meters_per_tan === null) {
+                return [
+                    'kind' => 'D',
+                    'required_kg_by_material_id' => [],
+                    'unrounded_kg_by_greige_sku_and_material_sku' => [],
+                ];
+            }
+
+            $metersPerTan = $orderLine->meters_per_tan;
+            $estimatedMeters = $qtyTan * $metersPerTan;
+
+            $recipe = GreigeRecipe::query()->where('greige_id', $orderLine->greige_id)->first();
+            if ($recipe === null) {
+                return [
+                    'kind' => 'D',
+                    'required_kg_by_material_id' => [],
+                    'unrounded_kg_by_greige_sku_and_material_sku' => [],
+                ];
+            }
+
+            $greigeSku = $orderLine->greige->sku;
+            $lossRate = (float) $recipe->loss_rate;
+
+            foreach ($recipe->lines as $recipeLine) {
+                $material = $recipeLine->material;
+                if ($material === null) {
+                    return [
+                        'kind' => 'D',
+                        'required_kg_by_material_id' => [],
+                        'unrounded_kg_by_greige_sku_and_material_sku' => [],
+                    ];
+                }
+
+                $lineKg = (float) $recipeLine->qty_per_m * $estimatedMeters * (1 + $lossRate);
+                $materialId = (int) $recipeLine->material_id;
+                $materialSku = $material->sku;
+
+                $sumsByMaterialId[$materialId] = ($sumsByMaterialId[$materialId] ?? 0) + $lineKg;
+                $unroundedKgByGreigeSkuAndMaterialSku[$greigeSku][$materialSku] =
+                    ($unroundedKgByGreigeSkuAndMaterialSku[$greigeSku][$materialSku] ?? 0) + $lineKg;
+            }
+        }
+
+        $requiredKgByMaterialId = [];
+        foreach ($sumsByMaterialId as $materialId => $sumKg) {
+            $roundedKg = round($sumKg, 3);
+            if ($roundedKg == 0.000) {
+                return [
+                    'kind' => 'D',
+                    'required_kg_by_material_id' => [],
+                    'unrounded_kg_by_greige_sku_and_material_sku' => [],
+                ];
+            }
+            $requiredKgByMaterialId[$materialId] = $roundedKg;
+        }
 
         return [
-            'kind' => 'A',
-            'message' => '',
-            'line_errors' => [],
+            'kind' => 'ok',
+            'required_kg_by_material_id' => $requiredKgByMaterialId,
+            'unrounded_kg_by_greige_sku_and_material_sku' => $unroundedKgByGreigeSkuAndMaterialSku,
         ];
     }
 }

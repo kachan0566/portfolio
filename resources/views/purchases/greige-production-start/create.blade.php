@@ -12,6 +12,8 @@
             '.',
             ''
         );
+        $yarnShortages = $yarnShortages ?? [];
+        $yarnShortageBySku = $yarnShortageBySku ?? [];
     @endphp
 
     <div class="page-header">
@@ -56,6 +58,62 @@
                     <div class="alert alert-danger" style="margin-bottom:16px;">
                         @include('partials.ui.icon', ['name' => 'alert'])
                         {{ $errorMessage }}
+                        {{-- 糸の内訳は渡された不足だけ出す。ここで必要量を計算しない --}}
+                        @if ($yarnShortages !== [])
+                            <p style="margin-top:12px;">不足している糸の詳細</p>
+                            <div class="table-wrap">
+                                <table class="data">
+                                    <thead>
+                                        <tr>
+                                            <th>糸品番</th>
+                                            <th class="num">合計必要量</th>
+                                            <th class="num">実在庫</th>
+                                            <th class="num">不足量</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach ($yarnShortages as $shortage)
+                                            <tr>
+                                                <td class="code-cell">{{ $shortage['material_sku'] }}</td>
+                                                <td class="num mono">{{ $shortage['required_kg'] }}kg</td>
+                                                <td class="num mono">{{ $shortage['stock_kg'] }}kg</td>
+                                                <td class="num mono">{{ $shortage['shortage_kg'] }}kg</td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                            <p style="margin-top:12px;">生機品番ごとの必要糸量</p>
+                            <div class="table-wrap">
+                                <table class="data">
+                                    <thead>
+                                        <tr>
+                                            <th>品番</th>
+                                            @foreach ($yarnShortages as $shortage)
+                                                <th class="num">{{ $shortage['material_sku'] }}</th>
+                                            @endforeach
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach ($yarnShortageBySku as $greigeSku => $byMaterialSku)
+                                            <tr>
+                                                <td class="code-cell">{{ $greigeSku }}</td>
+                                                @foreach ($yarnShortages as $shortage)
+                                                    <td class="num mono">
+                                                        @if (array_key_exists($shortage['material_sku'], $byMaterialSku))
+                                                            {{ $byMaterialSku[$shortage['material_sku']] }} kg
+                                                        @endif
+                                                    </td>
+                                                @endforeach
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                            <p class="field-hint" style="margin-top:12px;">
+                                必要糸量はロス込み。発注残の糸は実在庫に含めません。
+                            </p>
+                        @endif
                     </div>
                 @endif
 
