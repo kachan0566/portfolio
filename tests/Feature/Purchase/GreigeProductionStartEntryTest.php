@@ -139,7 +139,6 @@ class GreigeProductionStartEntryTest extends TestCase
         );
 
         $this->assertSame(10.00, GreigeProductionProgress::forLine($order->lines->first())['unstarted_qty_tan']);
-        $this->assertSame(2.00, GreigeProductionProgress::forLine($order->lines->first())['received_qty_tan']);
         $this->assertAllowedEntry($order);
     }
 

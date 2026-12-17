@@ -198,6 +198,7 @@ class GreigeProductionStartScreenTest extends TestCase
             PurchaseOrderStatus::PARTIAL,
             [['qty_tan' => '10.00', 'received_qty_tan' => '2.00']],
         );
+        $this->addReceivingQty($order->lines->first(), '2.00');
         $sku = (string) $order->lines->first()->greige?->sku;
 
         $html = $this->get($this->startUrl($order))->assertOk()->getContent();

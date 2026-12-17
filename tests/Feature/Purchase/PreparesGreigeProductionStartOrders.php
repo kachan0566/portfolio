@@ -10,11 +10,13 @@ use App\Models\Purchase\GreigeProductionStart;
 use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
+use App\Models\Receiving\Receiving;
+use App\Models\Receiving\ReceivingLine;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 
 /**
- * スライス2の入口・開始画面・開始登録テストで使う発注の準備。
+ * スライス2の入口・開始画面・開始登録と、スライス4の決まり役テストで使う発注の準備。
  *
  * 発注詳細を開けるよう、生機・製品には品番マスタを付ける。
  * 生機の明細が複数あるときは、品番が重ならないよう生機マスタを明細ごとに作る。
@@ -140,6 +142,7 @@ trait PreparesGreigeProductionStartOrders
      * 1. 明細A・B・Cを、発注反数と入荷済控えつきで保存する。品番は3つとも別
      * 2. Aに開始実績 3.00（印P）、Cに開始実績 5.00（印Q）を足す。印は表の重複禁止のため別にする
      * 3. Bには開始実績を置かない
+     * 4. Aに入荷実績 2.00、Cに入荷実績 3.00 を足す。控えと同じ値。Bには入荷実績を置かない
      *
      * @return PurchaseOrder  明細と生機マスタを読み込んだ発注。行順は line_no（A, B, C）
      */
@@ -152,6 +155,8 @@ trait PreparesGreigeProductionStartOrders
         ]);
         $this->addStartQty($order, $order->lines[0], '3.00', self::REQUEST_ID_P);
         $this->addStartQty($order, $order->lines[2], '5.00', self::REQUEST_ID_Q);
+        $this->addReceivingQty($order->lines[0], '2.00');
+        $this->addReceivingQty($order->lines[2], '3.00');
 
         return $order->fresh(['lines.greige']);
     }
@@ -200,6 +205,32 @@ trait PreparesGreigeProductionStartOrders
             'greige_production_start_id' => $start->id,
             'purchase_order_line_id' => $line->id,
             'qty_tan' => $qtyTan,
+        ]);
+    }
+
+    /**
+     * 指定明細に入荷実績を1件足す。
+     *
+     * 入荷1回のヘッダを作り、その明細の qty_tan だけを入れる。
+     * 決まり役の入荷済みは、この入荷明細の合計を見る。
+     *
+     * @param  PurchaseOrderLine  $line  実績を付ける明細
+     * @param  string  $qtyTan  今回入荷反数
+     * @return void 行の追加だけ行う
+     */
+    private function addReceivingQty(PurchaseOrderLine $line, string $qtyTan): void
+    {
+        $receiving = Receiving::query()->create([
+            'code' => 'RCV-S2-'.bin2hex(random_bytes(3)),
+            'received_date' => '2026-12-01',
+        ]);
+        ReceivingLine::query()->create([
+            'receiving_id' => $receiving->id,
+            'purchase_order_line_id' => $line->id,
+            'line_no' => 1,
+            'qty_tan' => $qtyTan,
+            'qty_m' => 0,
+            'qty_kg' => 0,
         ]);
     }
 }

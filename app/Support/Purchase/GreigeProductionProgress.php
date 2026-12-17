@@ -5,6 +5,7 @@ namespace App\Support\Purchase;
 use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
+use App\Models\Receiving\ReceivingLine;
 use App\Support\Qty\QtyHelper;
 
 /**
@@ -21,12 +22,13 @@ class GreigeProductionProgress
      * 処理の流れ:
      * 1. 発注反数は明細の qty_tan を使う
      * 2. 累計開始は、その明細の開始実績 qty_tan を足す
-     * 3. 未生産（開始可能と同じ）は発注 − 累計開始。入荷済は引かない
-     * 4. 生産中は累計開始 − 累計入荷。負なら 0 反にする。実績そのものは補正しない
+     * 3. 入荷済みは、その明細の入荷実績 qty_tan を足す。控え列 received_qty_tan は使わない
+     * 4. 未生産（開始可能と同じ）は発注 − 累計開始。入荷済は引かない
+     * 5. 生産中は累計開始 − 累計入荷。負なら 0 反にする。実績そのものは補正しない
      *
      * 進捗名は、画面への反映が後続のため、今は空文字を返す。
      *
-     * @param  PurchaseOrderLine  $line  数量を求める発注明細。qty_tan と received_qty_tan、開始実績の参照に使う
+     * @param  PurchaseOrderLine  $line  数量を求める発注明細。qty_tan と開始実績・入荷実績の参照に使う
      * @return array{
      *     qty_tan: float,
      *     started_qty_tan: float,
@@ -41,7 +43,7 @@ class GreigeProductionProgress
     {
         $qtyTan = self::roundTanQty((float) ($line->qty_tan ?? 0));
         $startedQtyTan = self::startedQtyTanForLine((int) $line->id);
-        $receivedQtyTan = self::roundTanQty((float) ($line->received_qty_tan ?? 0));
+        $receivedQtyTan = self::receivedQtyTanForLine((int) $line->id);
         $unstartedQtyTan = self::roundTanQty($qtyTan - $startedQtyTan);
         $inProgressQtyTan = self::roundTanQty($startedQtyTan - $receivedQtyTan);
         if ($inProgressQtyTan < 0) {
@@ -102,6 +104,24 @@ class GreigeProductionProgress
     private static function startedQtyTanForLine(int $purchaseOrderLineId): float
     {
         $sum = GreigeProductionStartLine::query()
+            ->where('purchase_order_line_id', $purchaseOrderLineId)
+            ->sum('qty_tan');
+
+        return self::roundTanQty((float) $sum);
+    }
+
+    /**
+     * 指定した発注明細の入荷実績 qty_tan を合計する。
+     *
+     * 表 receiving_lines の qty_tan を足す。発注明細の控え列 received_qty_tan は見ない。
+     * 実績が無いときは 0.0 を返す。
+     *
+     * @param  int  $purchaseOrderLineId  発注明細の id。入荷明細の purchase_order_line_id と一致比較する
+     * @return float  累計入荷反数。実績が無いときは 0.0
+     */
+    private static function receivedQtyTanForLine(int $purchaseOrderLineId): float
+    {
+        $sum = ReceivingLine::query()
             ->where('purchase_order_line_id', $purchaseOrderLineId)
             ->sum('qty_tan');
 
