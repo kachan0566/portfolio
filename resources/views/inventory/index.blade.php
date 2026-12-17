@@ -166,7 +166,7 @@
             </div>
 
             <div class="card">
-                <div class="card__head"><h2 class="card__title">糸入荷履歴</h2></div>
+                <div class="card__head"><h2 class="card__title">糸の入出庫履歴</h2></div>
                 <div class="card__body card__body--flush">
                     <div class="table-wrap">
                         <table class="data">
@@ -178,11 +178,11 @@
                                     <tr>
                                         <td class="mono t-muted">{{ $m->date }}</td>
                                         <td class="code-cell t-strong">{{ $m->sku }}</td>
-                                        <td class="num mono"><span class="badge badge-green badge--plain">+{{ number_format($m->qty_kg, 2) }} kg</span></td>
+                                        <td class="num mono"><span class="badge {{ $m->qty_kg >= 0 ? 'badge-green' : 'badge-rose' }} badge--plain">{{ ($m->qty_kg >= 0 ? '+' : '-') . number_format(abs($m->qty_kg), 2) }} kg</span></td>
                                         <td class="t-muted" style="font-size:12px;">{{ $m->note }}</td>
                                     </tr>
                                 @empty
-                                    <tr><td colspan="4" class="empty">糸の入荷履歴はありません。</td></tr>
+                                    <tr><td colspan="4" class="empty">糸の入出庫履歴はありません。</td></tr>
                                 @endforelse
                             </tbody>
                         </table>
