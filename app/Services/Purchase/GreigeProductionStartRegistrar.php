@@ -18,11 +18,12 @@ use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * 生機の生産開始を登録する本体。公開は register 1つ。
+ * 生機の生産開始を登録する本体。書き込みの公開は register 1つ。
  *
  * 窓口が対象と選んだ行だけを渡す。許可外・対象外はこのクラスに来ない。
  * 同じ印の成功済みは先頭で見て ok。選択・数量で止まったら kind=A。通ったら必要量を出し、実在庫と比べる。足りなければ B。出せなければ D。
  * 足りれば登録1回・実績・消費・引当減らしを書いて ok。入口の可否 canOpenStart は使わない。
+ * 材料不足の表示は yarnRequirementsForUnstarted が、未開始分を yarnRequirementsForLines に渡すだけである。register は呼ばない。
  */
 class GreigeProductionStartRegistrar
 {
@@ -311,5 +312,59 @@ class GreigeProductionStartRegistrar
             'required_kg_by_material_id' => $requiredKgByMaterialId,
             'unrounded_kg_by_greige_sku_and_material_sku' => $unroundedKgByGreigeSkuAndMaterialSku,
         ];
+    }
+
+    /**
+     * まだ開始していない分の必要糸量を、材料不足の判定用に返す。表には書かない。
+     *
+     * 処理の流れ:
+     * 1. 明細ごとに forLine の unstarted_qty_tan を取る。0 以下は除く
+     * 2. 一覧の1行だけ見るときは、その発注明細 ID の行だけ残す
+     * 3. 残った反数を yarnRequirementsForLines に渡す（register は呼ばない）
+     * 4. 出せなければ空配列（不足なしとして扱う）
+     *
+     * @param  PurchaseOrder  $order  生機発注。明細の未開始反数とレシピ参照に使う
+     * @param  int|null  $purchaseOrderLineId  一覧の1行だけ見るときの発注明細 ID。null なら発注の全明細
+     * @return list<object{material_id: int, required_kg: float}>  未開始分の必要kg。未開始0・D のときは空
+     */
+    public function yarnRequirementsForUnstarted(PurchaseOrder $order, ?int $purchaseOrderLineId = null): array
+    {
+        $order->loadMissing('lines');
+        $selected = [];
+
+        foreach ($order->lines as $line) {
+            if ($purchaseOrderLineId !== null && (int) $line->id !== $purchaseOrderLineId) {
+                continue;
+            }
+
+            $unstartedQtyTan = GreigeProductionProgress::forLine($line)['unstarted_qty_tan'];
+            if ($unstartedQtyTan <= 0) {
+                continue;
+            }
+
+            $selected[] = [
+                'purchase_order_line_id' => (int) $line->id,
+                'qty_tan' => $unstartedQtyTan,
+            ];
+        }
+
+        if ($selected === []) {
+            return [];
+        }
+
+        $result = $this->yarnRequirementsForLines($selected);
+        if ($result['kind'] !== 'ok') {
+            return [];
+        }
+
+        $requirements = [];
+        foreach ($result['required_kg_by_material_id'] as $materialId => $requiredKg) {
+            $requirements[] = (object) [
+                'material_id' => (int) $materialId,
+                'required_kg' => (float) $requiredKg,
+            ];
+        }
+
+        return $requirements;
     }
 }

@@ -12,6 +12,7 @@ use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Master\ShipTo;
 use App\Models\Master\Supplier;
 use App\Services\Inventory\GreigeDyeInput;
+use App\Services\Purchase\GreigeProductionStartRegistrar;
 use App\Services\Purchase\PurchaseOrderShowData;
 use App\Support\Core\BusinessDate;
 use App\Support\Core\DemoData;
@@ -86,7 +87,7 @@ class PurchaseOrderController extends Controller
 
         if ($purchase->type === PurchaseOrderType::GREIGE) {
             $yarnShortages = YarnInventory::shortageMessages(
-                $purchase->yarn_requirements ?? [],
+                $this->greigeMaterialShortageRequirements($purchase),
                 (int) $purchase->id
             );
         }
@@ -566,7 +567,7 @@ class PurchaseOrderController extends Controller
     {
         $po->material_shortage = match ($po->type ?? '') {
             PurchaseOrderType::GREIGE => ! YarnInventory::canFulfill(
-                $po->yarn_requirements ?? [],
+                $this->greigeMaterialShortageRequirements($po),
                 (int) $po->id
             ),
             PurchaseOrderType::PRODUCT => ! GreigeSupply::canFulfillProductTan(
@@ -590,7 +591,7 @@ class PurchaseOrderController extends Controller
     {
         $po->material_shortage = match ($po->type ?? '') {
             PurchaseOrderType::GREIGE => ! YarnInventory::canFulfill(
-                $po->yarn_requirements ?? [],
+                $this->greigeMaterialShortageRequirements($po),
                 (int) $po->id
             ),
             PurchaseOrderType::PRODUCT => ! GreigeSupply::canFulfillProductTan(
@@ -602,6 +603,29 @@ class PurchaseOrderController extends Controller
         };
 
         return $po;
+    }
+
+    /**
+     * 生機の材料不足判定に使う、未開始分の必要糸量を返す。
+     *
+     * 処理の流れ:
+     * 1. 表示行の発注 ID から発注を読む。無ければ空
+     * 2. 一覧行なら purchase_order_line_id を渡し、その明細の未開始分だけを見る
+     * 3. 本体の yarnRequirementsForUnstarted に任せる。DemoData は使わない
+     *
+     * @param  object  $po  詳細または一覧の表示行。id と任意で purchase_order_line_id を持つ
+     * @return list<object{material_id: int, required_kg: float}>  未開始分の必要kg。出せなければ空
+     */
+    private function greigeMaterialShortageRequirements(object $po): array
+    {
+        $order = PurchaseOrder::query()->with('lines')->find((int) $po->id);
+        if ($order === null) {
+            return [];
+        }
+
+        $lineId = isset($po->purchase_order_line_id) ? (int) $po->purchase_order_line_id : null;
+
+        return (new GreigeProductionStartRegistrar)->yarnRequirementsForUnstarted($order, $lineId);
     }
 
     /**
