@@ -62,6 +62,33 @@ class GreigeReceivingStoreTest extends TestCase
     }
 
     /**
+     * NF-02-02（生機入荷）: CSRF の確認値がなければ更新を拒否する。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_rejects_post_without_csrf_token(): void
+    {
+        $order = $this->makeGreigeOrder();
+        $line = $order->lines[0];
+        $this->addStartQty($order, $line, '4.00');
+        $before = $this->receivingDataSnapshot();
+        $this->enableCsrfProtection();
+        $this->get(route('receivings.create', ['type' => PurchaseOrderType::GREIGE]))->assertOk();
+
+        $withoutToken = $this->greigeStoreBody($order, $line, 1.00);
+        $rejected = $this->post(route('receivings.store'), $withoutToken);
+        $this->assertFalse($rejected->isSuccessful());
+        $this->assertNotAbd((string) $rejected->getContent());
+        $this->assertSame($before, $this->receivingDataSnapshot());
+
+        $withToken = $withoutToken;
+        $withToken['_token'] = csrf_token();
+        $this->post(route('receivings.store'), $withToken)
+            ->assertRedirect(route('receivings.index'));
+        $this->assertNotSame($before, $this->receivingDataSnapshot());
+    }
+
+    /**
      * S3-02-02: 存在しない発注は画面 POST で納品全体を止める。明細の所属は本体テスト。
      *
      * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
@@ -309,5 +336,15 @@ class GreigeReceivingStoreTest extends TestCase
                 'qty_kg' => $qtyKg,
             ]],
         ];
+    }
+
+    /**
+     * PHPUnit では外れる CSRF 保護を、この条件だけ有効にする。
+     *
+     * @return void 以降のリクエストで CSRF を見る
+     */
+    private function enableCsrfProtection(): void
+    {
+        $this->app['env'] = 'local';
     }
 }
