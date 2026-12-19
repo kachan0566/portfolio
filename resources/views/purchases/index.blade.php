@@ -81,18 +81,10 @@
                                 <td>{{ $po->supplier }}</td>
                                 <td>{{ $po->ship_to }}</td>
                                 <td class="mono">{{ $po->eta }}</td>
-                                <td>
-                                    @include('partials.purchase.purchase-arrival-date-inline-form', [
-                                        'purchase' => $po,
-                                        'search' => $search,
-                                    ])
-                                </td>
-                                <td>
-                                    @include('partials.purchase.purchase-arrival-memo-inline-form', [
-                                        'purchase' => $po,
-                                        'search' => $search,
-                                    ])
-                                </td>
+                                @include('partials.purchase.purchase-arrival-inline-form', [
+                                    'purchase' => $po,
+                                    'search' => $search,
+                                ])
                                 {{-- 生機は決まり役 forLine の進捗を同じマスに並べる。列は増やさない。ここで計算しない --}}
                                 <td>
                                     @if (($po->type ?? '') === \App\Support\Purchase\PurchaseOrderType::GREIGE)

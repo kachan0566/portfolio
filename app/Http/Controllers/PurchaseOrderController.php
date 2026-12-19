@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\PatchPurchaseArrivalRequest;
 use App\Http\Requests\StorePurchaseOrderRequest;
 use App\Http\Requests\UpdatePurchaseOrderRequest;
 use App\Models\Master\Greige;
 use App\Models\Recipe\GreigeRecipe;
 use App\Models\Order\Order;
+use App\Models\Purchase\GreigeProductionStart;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Master\ShipTo;
@@ -28,11 +30,14 @@ use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Qty\QtyHelper;
 use App\Support\Yarn\YarnInventory;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Throwable;
 
 /**
  * 糸・生機・製品の発注登録、表示、更新、削除を処理する。
@@ -331,6 +336,9 @@ class PurchaseOrderController extends Controller
     /**
      * 発注編集フォーム（状態・工程・明細行）を表示する。
      *
+     * 生機は工程と状態を手で選ばせない。状態は読み取り専用（下書き／発注済）で出し、
+     * 下書きなら正式化ボタン、開始実績が無ければ取消ボタンを出す。糸・製品は今どおり。
+     *
      * @param  int  $purchase  発注の内部 ID
      * @return View  purchases.edit
      */
@@ -338,6 +346,7 @@ class PurchaseOrderController extends Controller
     {
         $purchase = $this->enrichPurchase($this->findPurchase($purchase));
         $type = $purchase->type;
+        $isGreige = $type === PurchaseOrderType::GREIGE;
 
         $poModel = PurchaseOrder::query()
             ->with([
@@ -348,7 +357,7 @@ class PurchaseOrderController extends Controller
             ->find($purchase->id);
 
         $lineStageRows = [];
-        if ($poModel !== null) {
+        if (! $isGreige && $poModel !== null) {
             foreach ($poModel->lines->sortBy('line_no') as $line) {
                 $lineStageRows[] = [
                     'id' => $line->id,
@@ -361,21 +370,45 @@ class PurchaseOrderController extends Controller
             }
         }
 
+        $statusDisplay = '';
+        $showConfirmButton = false;
+        $showCancelButton = false;
+        $manualStageEditable = false;
+        $manualStageOptions = [];
+        $lineStageOptions = [];
+
+        if ($isGreige) {
+            $statusDisplay = $this->greigeEditStatusDisplay((string) $purchase->status);
+            $showConfirmButton = (string) $purchase->status === PurchaseOrderStatus::DRAFT;
+            $showCancelButton = ! $this->greigeHasStart((int) $purchase->id);
+        } else {
+            $manualStageEditable = PurchaseOrderDisplay::manualStageEditable($purchase);
+            $manualStageOptions = PurchaseOrderStages::manualOptionsFor($type);
+            $lineStageOptions = $manualStageOptions;
+        }
+
         return view('purchases.edit', [
             'purchase' => $purchase,
             'suppliers' => Supplier::forPurchaseType($type),
             'shipTos' => ShipTo::forPurchaseType($type),
             'statuses' => PurchaseOrderStatus::labelsFor($type),
-            'manualStageEditable' => PurchaseOrderDisplay::manualStageEditable($purchase),
+            'isGreige' => $isGreige,
+            'statusDisplay' => $statusDisplay,
+            'showConfirmButton' => $showConfirmButton,
+            'showCancelButton' => $showCancelButton,
+            'manualStageEditable' => $manualStageEditable,
             'manualStage' => (string) ($poModel?->primaryLine()?->stage ?? ''),
-            'manualStageOptions' => PurchaseOrderStages::manualOptionsFor($type),
+            'manualStageOptions' => $manualStageOptions,
             'lineStageRows' => $lineStageRows,
-            'lineStageOptions' => PurchaseOrderStages::manualOptionsFor($type),
+            'lineStageOptions' => $lineStageOptions,
         ]);
     }
 
     /**
      * 発注ヘッダ・状態・工程を更新し、詳細画面へリダイレクトする。
+     *
+     * 生機は開始後なら付随だけ書き、禁止項目があれば全体を書かない。
+     * 下書きの正式化は開始せず、引当も作り直さない。糸・製品は今どおり。
      *
      * @param  UpdatePurchaseOrderRequest  $request  編集済み発注入力
      * @param  int  $purchase  更新対象の発注 ID
@@ -384,32 +417,15 @@ class PurchaseOrderController extends Controller
     public function update(UpdatePurchaseOrderRequest $request, int $purchase): RedirectResponse
     {
         $target = $this->findPurchase($purchase);
-        $model = PurchaseOrder::query()->findOrFail($purchase);
         $type = $target->type ?? PurchaseOrderType::PRODUCT;
+        if ($type === PurchaseOrderType::GREIGE) {
+            return $this->saveGreigeEdit($request, $purchase, $target);
+        }
+
+        $model = PurchaseOrder::query()->findOrFail($purchase);
         $newStatus = (string) $request->input('status');
         if (! in_array($newStatus, PurchaseOrderStatus::keysFor($type), true)) {
             return back()->withInput()->withErrors(['status' => '無効な状態です。']);
-        }
-
-        if ($type === PurchaseOrderType::GREIGE) {
-            $requirements = DemoData::greigeYarnRequirements(
-                $target->greige_sku ?? $target->sku,
-                (float) ($target->qty_meters ?? $target->qty)
-            );
-            if (in_array($newStatus, [PurchaseOrderStatus::DRAFT, PurchaseOrderStatus::ORDERED], true)
-                && ! YarnInventory::canFulfill($requirements, $purchase)) {
-                return back()->withInput()->withErrors([
-                    'status' => '糸が不足しているためこの状態にできません。',
-                ]);
-            }
-            if ($newStatus === PurchaseOrderStatus::CANCELLED) {
-                YarnInventory::releaseGreigePo($purchase);
-            } else {
-                YarnInventory::setAllocationsForGreigePo(
-                    $purchase,
-                    YarnInventory::buildAllocationLines($purchase, $requirements, $newStatus)
-                );
-            }
         }
 
         if ($type === PurchaseOrderType::PRODUCT
@@ -432,22 +448,6 @@ class PurchaseOrderController extends Controller
             'status' => $newStatus,
             'arrival_memo' => (string) $request->input('arrival_memo', ''),
         ]);
-
-        if ($type === PurchaseOrderType::GREIGE) {
-            $received = PurchaseOrder::receivedQtyFor($purchase, $target);
-            if ($received <= 0 && $request->filled('stage')) {
-                $newStage = (string) $request->input('stage');
-                if ($newStage === PurchaseOrderStages::GREIGE_WEAVING) {
-                    $model->primaryLine()?->update([
-                        'stage' => PurchaseOrderStages::normalizeGreigeManualStage($newStage),
-                    ]);
-                }
-            }
-            $this->syncLineStages($model, $request, PurchaseOrderType::GREIGE);
-            if ($request->filled('finish_date')) {
-                $model->primaryLine()?->update(['finish_date' => $request->input('finish_date')]);
-            }
-        }
 
         if ($type === PurchaseOrderType::PRODUCT) {
             $received = PurchaseOrder::receivedQtyFor($purchase, $target);
@@ -479,67 +479,95 @@ class PurchaseOrderController extends Controller
     /**
      * 一覧から入荷予定日・メモを部分更新し、一覧へ戻る。
      *
-     * @param  Request  $request  expected_arrival_date・arrival_memo・検索クエリの維持用パラメータ
+     * 処理の流れ:
+     * 1. 発注の行を止める
+     * 2. 入荷予定日とメモだけ書く。糸引当は触らない
+     * 3. 糸は日付を納期へ、生機・製品は代表明細の入荷予定日へ書く
+     *
+     * @param  PatchPurchaseArrivalRequest  $request  expected_arrival_date・arrival_memo・検索クエリの維持用パラメータ
      * @param  int  $purchase  発注の内部 ID
      * @return RedirectResponse  purchases.index
      */
-    public function patchArrival(Request $request, int $purchase): RedirectResponse
+    public function patchArrival(PatchPurchaseArrivalRequest $request, int $purchase): RedirectResponse
     {
-        $target = $this->findPurchase($purchase);
-        $model = PurchaseOrder::query()->findOrFail($purchase);
-        $type = $target->type ?? PurchaseOrderType::PRODUCT;
+        $this->findPurchase($purchase);
 
-        $validated = $request->validate([
-            'expected_arrival_date' => ['nullable', 'date'],
-            'arrival_memo' => ['nullable', 'string', 'max:500'],
-        ], [], [
-            'expected_arrival_date' => '入荷予定日',
-            'arrival_memo' => 'メモ',
-        ]);
+        try {
+            return DB::transaction(function () use ($request, $purchase) {
+                $model = PurchaseOrder::query()->lockForUpdate()->findOrFail($purchase);
+                $type = (string) $model->type;
+                $date = $request->validated('expected_arrival_date');
+                $date = $date !== null && $date !== '' ? (string) $date : null;
 
-        $date = $validated['expected_arrival_date'] ?? null;
-        $model->update([
-            'arrival_memo' => (string) ($validated['arrival_memo'] ?? ''),
-            'due_date' => $date !== null && $type === PurchaseOrderType::YARN
-                ? $date
-                : $model->due_date,
-        ]);
+                $model->update([
+                    'arrival_memo' => (string) ($request->validated('arrival_memo') ?? ''),
+                    'due_date' => $date !== null && $type === PurchaseOrderType::YARN
+                        ? $date
+                        : $model->due_date,
+                ]);
 
-        if ($date !== null && in_array($type, [PurchaseOrderType::PRODUCT, PurchaseOrderType::GREIGE], true)) {
-            $model->primaryLine()?->update(['finish_date' => $date]);
+                if ($date !== null && in_array($type, [PurchaseOrderType::PRODUCT, PurchaseOrderType::GREIGE], true)) {
+                    $model->primaryLine()?->update(['finish_date' => $date]);
+                }
+
+                $redirectParams = array_filter(
+                    $request->only(ListSearch::PARAMS),
+                    fn ($value) => $value !== null && $value !== ''
+                );
+
+                return redirect()->route('purchases.index', $redirectParams)
+                    ->with('success', "発注 {$model->code} の入荷予定を更新しました。");
+            });
+        } catch (HttpException|ModelNotFoundException|ValidationException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            return back()->with('error', '保存できませんでした。内容は変わっていません。');
         }
-
-        $redirectParams = array_filter(
-            $request->only(ListSearch::PARAMS),
-            fn ($value) => $value !== null && $value !== ''
-        );
-
-        return redirect()->route('purchases.index', $redirectParams)
-            ->with('success', "発注 {$target->code} の入荷予定を更新しました。");
     }
 
     /**
      * 発注をキャンセル状態にし、種別に応じた在庫・染投入を戻す。
      *
+     * 処理の流れ:
+     * 1. 発注の行を止める
+     * 2. 生機かつ開始実績があれば、引当も状態も変えない
+     * 3. それ以外は今どおり取り消す（生機は対象の引当だけ解除する）
+     *
      * @param  int  $purchase  発注の内部 ID
-     * @return RedirectResponse  purchases.index
+     * @return RedirectResponse  成功なら一覧。開始後の生機なら元の画面へ戻る
      */
     public function destroy(int $purchase): RedirectResponse
     {
-        $target = $this->findPurchase($purchase);
-        if (($target->type ?? '') === PurchaseOrderType::GREIGE) {
-            YarnInventory::releaseGreigePo($purchase);
-        }
-        if (($target->type ?? '') === PurchaseOrderType::PRODUCT) {
-            GreigeDyeInput::revertPurchaseOrder($purchase);
-        }
+        $this->findPurchase($purchase);
 
-        PurchaseOrder::query()->whereKey($purchase)->update([
-            'status' => PurchaseOrderStatus::CANCELLED,
-        ]);
+        try {
+            return DB::transaction(function () use ($purchase) {
+                $model = PurchaseOrder::query()->lockForUpdate()->findOrFail($purchase);
+                $type = (string) $model->type;
 
-        return redirect()->route('purchases.index')
-            ->with('success', '発注をキャンセルしました。');
+                if ($type === PurchaseOrderType::GREIGE && $this->greigeHasStart($purchase)) {
+                    return $this->rejectGreigeCancelUnchanged();
+                }
+
+                if ($type === PurchaseOrderType::GREIGE) {
+                    YarnInventory::releaseGreigePo($purchase);
+                }
+                if ($type === PurchaseOrderType::PRODUCT) {
+                    GreigeDyeInput::revertPurchaseOrder($purchase);
+                }
+
+                $model->update([
+                    'status' => PurchaseOrderStatus::CANCELLED,
+                ]);
+
+                return redirect()->route('purchases.index')
+                    ->with('success', '発注をキャンセルしました。');
+            });
+        } catch (HttpException|ModelNotFoundException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            return back()->with('error', 'キャンセルできませんでした。内容は変わっていません。');
+        }
     }
 
     /**
@@ -712,6 +740,265 @@ class PurchaseOrderController extends Controller
         }
 
         return $rows;
+    }
+
+    /**
+     * 生機発注の編集を保存する。
+     *
+     * 処理の流れ:
+     * 1. 発注の行を止める
+     * 2. 禁止項目（数量・品番・工程・開始済み数量、開始後の状態変更）があれば全体を書かない
+     * 3. 開始後なら付随6項目だけ更新し、糸引当は触らない
+     * 4. 下書きの正式化なら状態だけ正式にし、引当は残す。開始はしない
+     * 5. それ以外の開始前なら今の編集のまま（引当の作り直しを含む）。工程は書かない
+     *
+     * @param  UpdatePurchaseOrderRequest  $request  編集画面から送られた値
+     * @param  int  $purchase  発注の内部 ID
+     * @param  object  $target  表示用の発注行。開始前の必要糸量の品番に使う
+     * @return RedirectResponse  成功なら詳細。拒否・失敗なら編集へ戻る
+     */
+    private function saveGreigeEdit(
+        UpdatePurchaseOrderRequest $request,
+        int $purchase,
+        object $target,
+    ): RedirectResponse {
+        try {
+            return DB::transaction(function () use ($request, $purchase, $target) {
+                $model = PurchaseOrder::query()->lockForUpdate()->findOrFail($purchase);
+                $started = $this->greigeHasStart($purchase);
+                $newStatus = (string) $request->input('status');
+
+                if ($this->greigeForbiddenKeysPresent($request)
+                    || ($started && $newStatus !== (string) $model->status)) {
+                    return $this->rejectGreigeEditUnchanged();
+                }
+
+                if ($started) {
+                    $this->writeGreigeAncillary($model, $request);
+
+                    return redirect()->route('purchases.show', $purchase)
+                        ->with('success', '発注を更新しました。');
+                }
+
+                if ((string) $model->status === PurchaseOrderStatus::DRAFT
+                    && $request->input('save_action') === 'confirm') {
+                    return $this->confirmGreigeDraft($request, $purchase, $model);
+                }
+
+                return $this->saveUnstartedGreigeEdit($request, $purchase, $target, $model, $newStatus);
+            });
+        } catch (HttpException|ModelNotFoundException|ValidationException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            return back()->withInput()->with('error', '保存できませんでした。内容は変わっていません。');
+        }
+    }
+
+    /**
+     * 開始前の生機編集を、今どおり保存する。
+     *
+     * 糸不足なら状態変更を拒否する。引当は作り直す（または取消なら解除する）。
+     * 工程は書かない。入荷予定日は代表明細へ書く。
+     *
+     * @param  UpdatePurchaseOrderRequest  $request  編集画面から送られた値
+     * @param  int  $purchase  発注の内部 ID
+     * @param  object  $target  表示用の発注行。必要糸量の品番に使う
+     * @param  PurchaseOrder  $model  止めた発注行
+     * @param  string  $newStatus  送られた status
+     * @return RedirectResponse  成功なら詳細。糸不足なら編集へ戻る
+     */
+    private function saveUnstartedGreigeEdit(
+        UpdatePurchaseOrderRequest $request,
+        int $purchase,
+        object $target,
+        PurchaseOrder $model,
+        string $newStatus,
+    ): RedirectResponse {
+        if (! in_array($newStatus, PurchaseOrderStatus::keysFor(PurchaseOrderType::GREIGE), true)) {
+            return back()->withInput()->withErrors(['status' => '無効な状態です。']);
+        }
+
+        $requirements = DemoData::greigeYarnRequirements(
+            $target->greige_sku ?? $target->sku,
+            (float) ($target->qty_meters ?? $target->qty)
+        );
+        if (in_array($newStatus, [PurchaseOrderStatus::DRAFT, PurchaseOrderStatus::ORDERED], true)
+            && ! YarnInventory::canFulfill($requirements, $purchase)) {
+            return back()->withInput()->withErrors([
+                'status' => '糸が不足しているためこの状態にできません。',
+            ]);
+        }
+        if ($newStatus === PurchaseOrderStatus::CANCELLED) {
+            YarnInventory::releaseGreigePo($purchase);
+        } else {
+            YarnInventory::setAllocationsForGreigePo(
+                $purchase,
+                YarnInventory::buildAllocationLines($purchase, $requirements, $newStatus)
+            );
+        }
+
+        $model->update([
+            'supplier_id' => (int) $request->input('supplier_id'),
+            'ship_to_id' => (int) $request->input('ship_to_id'),
+            'order_date' => $request->input('order_date'),
+            'due_date' => $request->input('due_date'),
+            'status' => $newStatus,
+            'arrival_memo' => (string) $request->input('arrival_memo', ''),
+        ]);
+        if ($request->filled('finish_date')) {
+            $model->primaryLine()?->update(['finish_date' => $request->input('finish_date')]);
+        }
+
+        return redirect()->route('purchases.show', $purchase)
+            ->with('success', '発注を更新しました。');
+    }
+
+    /**
+     * 下書きの生機を正式な発注にする。
+     *
+     * 状態を ordered にする。同じフォームの付随6項目は書いてよい。
+     * 糸引当は下書き時点の行を残す。開始登録はしない。
+     *
+     * @param  UpdatePurchaseOrderRequest  $request  編集画面から送られた値
+     * @param  int  $purchase  発注の内部 ID
+     * @param  PurchaseOrder  $model  止めた発注行
+     * @return RedirectResponse  成功なら詳細へ
+     */
+    private function confirmGreigeDraft(
+        UpdatePurchaseOrderRequest $request,
+        int $purchase,
+        PurchaseOrder $model,
+    ): RedirectResponse {
+        $this->writeGreigeAncillary($model, $request);
+        $model->update([
+            'status' => PurchaseOrderStatus::ORDERED,
+        ]);
+
+        return redirect()->route('purchases.show', $purchase)
+            ->with('success', '発注を正式にしました。');
+    }
+
+    /**
+     * 開始後の生機で通す付随6項目を書く。
+     *
+     * 発注の依頼先・出荷先・発注日・納期・メモと、代表明細の入荷予定日。
+     * 状態は書かない。糸引当は触らない。
+     *
+     * @param  PurchaseOrder  $model  止めた発注行
+     * @param  UpdatePurchaseOrderRequest  $request  付随の入力
+     * @return void  発注と明細を更新するだけ
+     */
+    private function writeGreigeAncillary(PurchaseOrder $model, UpdatePurchaseOrderRequest $request): void
+    {
+        $model->update([
+            'supplier_id' => (int) $request->input('supplier_id'),
+            'ship_to_id' => (int) $request->input('ship_to_id'),
+            'order_date' => $request->input('order_date'),
+            'due_date' => $request->input('due_date'),
+            'arrival_memo' => (string) $request->input('arrival_memo', ''),
+        ]);
+        if ($request->filled('finish_date')) {
+            $model->primaryLine()?->update(['finish_date' => $request->input('finish_date')]);
+        }
+    }
+
+    /**
+     * 生機の編集で、保存全体を止める項目が付いているか。
+     *
+     * 数量・品番・工程・開始済み数量の名前が1つでもあれば真。
+     * 値の正しさは見ない。空の line_stages は工程が来たとみなさない。
+     *
+     * @param  Request  $request  編集の送信
+     * @return bool  禁止の名前があれば true
+     */
+    private function greigeForbiddenKeysPresent(Request $request): bool
+    {
+        foreach ([
+            'qty_tan',
+            'greige_id',
+            'sku',
+            'greige_sku',
+            'qty',
+            'name',
+            'stage',
+            'started_qty_tan',
+        ] as $key) {
+            if ($request->exists($key)) {
+                return true;
+            }
+        }
+
+        $lineStages = $request->input('line_stages');
+
+        return is_array($lineStages) && $lineStages !== [];
+    }
+
+    /**
+     * 生機の編集を拒否し、データを変えずに編集画面へ戻す。
+     *
+     * 開始の A／B／D には分けない。文言はテストで固定しない。
+     *
+     * @return RedirectResponse  編集画面へ戻る
+     */
+    private function rejectGreigeEditUnchanged(): RedirectResponse
+    {
+        return back()->withInput()->withErrors([
+            'update' => 'この内容では保存できません。',
+        ]);
+    }
+
+    /**
+     * 開始後の生機の取消を拒否し、データを変えずに元の画面へ戻す。
+     *
+     * 引当は解除しない。開始実績は消さない。開始の A／B／D には分けない。
+     *
+     * @return RedirectResponse  元の画面へ戻る
+     */
+    private function rejectGreigeCancelUnchanged(): RedirectResponse
+    {
+        return back()->withErrors([
+            'destroy' => 'この発注はキャンセルできません。',
+        ]);
+    }
+
+    /**
+     * 生機発注に生産開始実績があるか。
+     *
+     * 登録1回の表 greige_production_starts を、発注IDで1件あるか見る。
+     * 編集の取消ボタン、開始後の保存分岐、取消の拒否に使う。決まり役の数量は見ない。
+     *
+     * @param  int  $purchaseOrderId  発注の内部 ID（purchase_orders.id）
+     * @return bool  開始登録が1件でもあれば true
+     */
+    private function greigeHasStart(int $purchaseOrderId): bool
+    {
+        return GreigeProductionStart::query()
+            ->where('purchase_order_id', $purchaseOrderId)
+            ->exists();
+    }
+
+    /**
+     * 生機の編集画面に出す状態の表示名を返す。
+     *
+     * 下書きはそのまま「下書き」。それ以外は「発注済」にする。
+     * 一部入荷・入荷完了は編集では出さない（詳細・一覧の入荷進捗で見る）。
+     *
+     * @param  string  $status  発注の status 列（draft / ordered など）
+     * @return string  「下書き」または「発注済」
+     */
+    private function greigeEditStatusDisplay(string $status): string
+    {
+        if ($status === PurchaseOrderStatus::DRAFT) {
+            return PurchaseOrderStatus::label(
+                PurchaseOrderType::GREIGE,
+                PurchaseOrderStatus::DRAFT
+            );
+        }
+
+        return PurchaseOrderStatus::label(
+            PurchaseOrderType::GREIGE,
+            PurchaseOrderStatus::ORDERED
+        );
     }
 
     /**
