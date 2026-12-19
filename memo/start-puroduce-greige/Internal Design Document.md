@@ -18,6 +18,7 @@
 | 1.0.8 | 2026-12-15 | 窓口 POST `store`。条件①の置き場所と、未生産0・選択0件を対象外にしないことを明記 |
 | 1.0.9 | 2026-12-16 | 必要量の比較（同量は足りる）、丸め後 `0.000` は D、B の合計・不足量・品番別（丸め前）を明記 |
 | 1.0.10 | 2026-12-16 | 同じ印の成功済みは `register` の先頭。`ok` の案内と `session('success')`。引当不足は `InvalidArgumentException`。開始の消費に備考は書かない |
+| 1.0.11 | 2026-12-18 | 生機入荷の未決を閉じる。許可 FormRequest、GET の forOrder、本体の forLine と exists、同一明細2行、反映できない一文 |
 
 ---
 
@@ -484,25 +485,35 @@ GETでは止めない。`register` のDBのまとまりの中だけ止める。
 sequenceDiagram
   actor 利用者
   participant 窓口 as ReceivingController
+  participant 許可 as FormRequest
   participant 本体 as ReceivingRegistrar
   participant 発注 as purchase_orders
+  participant 決まり as GreigeProductionProgress
   participant 開始 as 実績の表
 
   利用者->>窓口: POST 生機入荷
+  窓口->>許可: 許可外があれば全体拒否
+  許可-->>窓口: 通った入力
   窓口->>本体: register（今の引数のまま）
   本体->>発注: 止める
   alt 糸・製品
     本体->>本体: 新しい上限判定に入らない
     本体->>本体: 今の入荷のまま書く
+  else 生機・同じ明細が2行
+    本体-->>窓口: 書かない（N反以下とは言わない）
   else 生機・開始実績なし
+    本体->>開始: 行があるか
     本体-->>窓口: 書かない（N反以下とは言わない）
   else 追加入荷可能を超える
-    本体->>開始: 累計開始を足す
+    本体->>決まり: forLine
     本体-->>窓口: N反以下
   else 通る
-    本体->>開始: 上限チェック
     本体->>本体: 今どおり入荷を書く（糸は触らない）
-    本体-->>窓口: 成功
+    alt 書けない
+      本体-->>窓口: 内容は変わっていない
+    else できた
+      本体-->>窓口: 成功
+    end
   end
 ```
 
@@ -529,6 +540,9 @@ classDiagram
     +create()
     +store()
   }
+  class StoreReceivingRequest {
+    +許可: 今の入荷画面が送る項目
+  }
   class ReceivingRegistrar {
     +register(...) array
   }
@@ -549,9 +563,11 @@ classDiagram
   class PurchaseOrderDisplay
   class PurchaseOrderLineDisplay
 
+  ReceivingController --> StoreReceivingRequest : 許可
   ReceivingController --> ReceivingRegistrar
   ReceivingController ..> GreigeProductionProgress : GETの入荷可能
-  ReceivingRegistrar ..> GreigeProductionStartLine : 開始合計を見る
+  ReceivingRegistrar ..> GreigeProductionProgress : 追加入荷可能
+  ReceivingRegistrar ..> GreigeProductionStartLine : 開始実績の有無
   PurchaseOrderController --> GreigeProductionProgress : 生機の表示と入口の可否
   PurchaseOrderController ..> GreigeProductionStart : 開始後か
   GreigeProductionStartController ..> GreigeProductionProgress : GETの数量と入口の可否
@@ -562,12 +578,13 @@ classDiagram
 | 役割 | 誰 | やること |
 |---|---|---|
 | 窓口 GET | 今の `ReceivingController::create` | 生機のとき決まり役の数量を使う。上限の本判定は持たない |
-| 窓口 POST | 今の `ReceivingController` | 今どおり受け取り、本体へ渡す。上限の判定は持たない |
+| 入力の許可 | `StoreReceivingRequest`（新規） | 許可リスト以外が1つでもあれば全体拒否。数量・上限は見ない。この POST は種別で分けない |
+| 窓口 POST | 今の `ReceivingController::store` | 今どおり受け取り、本体へ渡す。上限の判定は持たない。本体の例外を捕まえて今の入荷画面の赤い枠に出す |
 | 本体 | 今の `ReceivingRegistrar` | 公開は今どおり `register` 1つ。生機のときだけ、書き込む前に判定する |
 
 新しい入荷用サービスは作らない。`GreigeProductionStartRegistrar` は入荷から呼ばない。
 
-判定を窓口や FormRequest だけに置かない。上限は登録時点なので、書くのと同じまとまりの中で見る。
+判定を窓口や FormRequest だけに置かない。上限は登録時点なので、書くのと同じまとまりの中で見る。許可は FormRequest。上限は本体。
 
 ## ③ DB物理
 
@@ -575,10 +592,10 @@ classDiagram
 
 | 見るもの | 出どころ |
 |---|---|
-| 開始実績があるか | 実績の表に、その発注明細の行があるか |
-| 累計開始 | 実績の表の `qty_tan` を、その発注明細で足す |
-| 累計入荷 | 今どおり（入荷実績が正。発注明細の控えあり） |
-| 追加入荷可能 | 累計開始 − 累計入荷。負なら0反（残さない） |
+| 開始実績があるか | 実績の表に、その発注明細の行があるか（`exists`。累計が 0 かどうかではない） |
+| 累計開始 | 実績の表の `qty_tan` を、その発注明細で足す（決まり役 `forLine` が読む） |
+| 累計入荷 | 今どおり（入荷実績が正。発注明細の控えは見ない） |
+| 追加入荷可能 | 決まり役 `forLine` の `in_progress_qty_tan`（累計開始 − 累計入荷。負なら決まり役が 0 反） |
 
 実績の `purchase_order_line_id` は、生産開始の③で外部キー兼索引済みである。
 
@@ -586,26 +603,55 @@ classDiagram
 
 ### 窓口 GET `create`
 
-糸・製品は今のまま（残数）。生機だけ、出す数と出す対象を変える。GETでは発注を止めない。
+糸・製品は今のまま（残数）。生機だけ、出す数と出す対象を変える。GETでは発注を止めない。画面の形は今どおり（待ち一覧は発注1行）。窓口では計算や0反への補正をしない。
 
-- 待ち一覧も明細の「入荷可能」も、決まり役 `forLine` の `in_progress_qty_tan`（生産中）をそのまま使う。窓口では計算や0反への補正をしない
-- 入荷可能が 0 より大きい生機だけ、待ちに出す。開始が無い生機は入荷可能が 0 なので出ない（別判定は作らない）
-- 入荷可能が 0 の行は選べない。今回入荷は「—」
+| 場所 | 使う決まり役 | キー |
+|---|---|---|
+| 待ち一覧・対象発注の1つの数 | `forOrder` | `in_progress_qty_tan` |
+| 明細欄の入荷可能 | `forLine` | `in_progress_qty_tan` |
+
+待ちに出すのは、`forOrder` の入荷可能が 0 より大きい生機だけ。開始が無い生機は入荷可能が 0 なので出ない（別判定は作らない）。明細で入荷可能が 0 の行は選べない。今回入荷は「—」。
 
 上限の本判定は、POST の `register` の中である。
+
+### 窓口 POST の項目名
+
+許可する項目は、今の入荷画面が送る名前である。確認用の入荷可能は input にしない。これ以外が1つでもあれば全体拒否（A／B／Dにしない）。この POST は糸・製品も同じ送信先なので、種別で許可検査を分けない。
+
+| 画面の項目 | 名前 |
+|---|---|
+| CSRF | `_token` |
+| 種別タブ | `type`（確認用。許可外にしない） |
+| 対象の発注 | `po_id` |
+| 入荷日 | `date` |
+| 複数明細 | `entries`（`selected` / `po_line_id` / `qty_kg` / `qty_tan` / `qty_meters` / `rolls`） |
+| 反ごと | `entries` または `rolls` の `tan_qty` / `actual_qty_m` |
+| 旧形式 | `qty` / `qty_tan` / `qty_meters` / `rolls` |
+
+`selected` が無い行は、数量に数字が残っていても登録に含めない。窓口が外してから本体へ渡す。
+
+### 窓口 POST `store`
+
+許可は「窓口 POST の項目名」である。数量の正しさと追加入荷可能は見ない。`StoreReceivingRequest` が全体拒否したあとに、今どおり正規化して本体へ渡す。
+
+明細が 0 件なら、今どおり同じ入荷画面へ戻す。`register` は呼ばない。
+
+`register` の例外（`InvalidArgumentException`）は窓口が捕まえる。今の入荷画面の赤い枠に例外の文言を出す。同じ画面に止まる。開始の A／B／D にはしない。
+
+成功時の戻り（`code` / `message`）は今のまま。今どおり入荷一覧へ戻り、`message` を `session('success')` に載せる。
 
 ### 本体 `register`
 
 `register` の引数と成功時の戻り（`code` / `message`）は今のままである。開始のA／B／Dには合わせない。窓口が種類を見分けて振り分ける必要は無い。
 
-だめなときは今どおり例外（`InvalidArgumentException`）。窓口は捕まえて、今の入荷画面の赤い枠に出す。同じ画面に止まる。
+だめなときは今どおり例外（`InvalidArgumentException`）。1件でもだめなら、その入荷全体を書かない。
 
 | いつ | 文言 |
 |---|---|
-| 開始実績が無い明細がある | 「開始していない明細は入荷できません。」（「N反以下」とは言わない） |
-| 追加入荷可能を超える | 「N反以下で入力してください。」N はその明細の追加入荷可能 |
-
-1件でもだめなら、その入荷全体を書かない。超えた行が複数なら、行ごとに「（品番）N反以下で入力してください。」を並べる。
+| 同じ明細 ID が2行以上 | 「同じ明細を2行以上指定しないでください。」（合算しない。「N反以下」とは言わない） |
+| 開始実績が無い明細がある | 「開始していない明細は入荷できません。」（「N反以下」とは言わない。上限超過の案内は出さない） |
+| 追加入荷可能を超える | 「N反以下で入力してください。」N はその明細の追加入荷可能。超えた行が複数なら、行ごとに「（品番）N反以下で入力してください。」を並べる |
+| 欠けなく反映できない | 「登録できませんでした。内容は変わっていません。もう一度「入荷を登録」を押してください。」入力不備にも開始の D にもしない |
 
 糸・製品はこの判定に入らない。今の例外のままである。
 
@@ -614,13 +660,14 @@ classDiagram
 1. DBのまとまりを始める（今どおり）
 2. 発注の行を止める（追加入荷可能を登録時点で見る。生産開始と同じ）
 3. 今どおり、種別と「明細がこの発注か」を見る
-4. 各明細に開始実績があるか。無い → 書かない。数量の「N反以下」としては扱わない
-5. 今回入荷 ≤ 追加入荷可能（累計開始 − 累計入荷。負なら0反）。超える → 書かない。「N反以下」
-6. 通ったら、今どおり入荷1回・入荷実績・反を書く。糸の記入係も引当減らしも呼ばない
+4. 同じ明細 ID が2行以上ないか。あれば書かない。合算しない
+5. 各明細に開始実績の行があるか（実績の表を `exists`）。無い → 書かない。数量の「N反以下」としては扱わない
+6. 今回入荷 ≤ 追加入荷可能。追加入荷可能は決まり役 `forLine` の `in_progress_qty_tan`。超える → 書かない。「N反以下」。本体が同じ式を書き写さない
+7. 通ったら、今どおり入荷1回・入荷実績・反を書く。糸の記入係も引当減らしも呼ばない。途中で書けなければまとまりを取り消し、上の「欠けなく反映できない」一文にする
 
 糸マスタは止めない。生産開始との同時ずれは、両方とも発注を止めるので足りる。
 
-糸・製品は 4・5 に入らない。今の入荷のまま動く。
+糸・製品は 4〜6 に入らない。今の入荷のまま動く。
 
 ---
 
@@ -667,7 +714,7 @@ sequenceDiagram
 | 決まり役 | `GreigeProductionProgress`（新規） | `forLine`（明細1行）、`forOrder`（発注1件）。数量と進捗名を返す。入口の可否は `canOpenStart`（bool） |
 | 画面 | 今の発注詳細・発注一覧 | 決まり役の結果を出すだけ。計算しない。保存しない。一覧の絞り込みは「一覧の検索」に従い、通常の進捗検索には `forLine` の進捗名を使う。詳細の「生産開始」は `canOpenStart` だけを見る |
 | 開始画面 GET | `GreigeProductionStartController::create` | 同じ `canOpenStart` を見る。否なら開始画面にしない。可なら決まり役の明細の数量だけ使う。進捗名は出さない |
-| 入荷画面 GET | `ReceivingController::create` | `in_progress_qty_tan` を入荷可能として使う |
+| 入荷画面 GET | `ReceivingController::create` | 明細は `forLine`、待ち一覧と対象発注は `forOrder`。どちらも `in_progress_qty_tan` を入荷可能として使う。窓口では足さない |
 | 開始の本体・入荷の本体 | 今のまま | 進捗を書かない |
 
 既存の `PurchaseOrderDisplay` / `PurchaseOrderLineDisplay` は糸・製品の工程用として残す。生機は工程マスに生産進捗と入荷進捗を並べるので、そちらには載せない。開始の `register` からは呼ばない。
@@ -704,7 +751,7 @@ sequenceDiagram
 生産中数量は、明細ではその明細の累計、発注全体では発注全体の累計で差を求め、負なら0反とする。累計開始・累計入荷や実績そのものは補正しない。生産進捗は、全量入荷を開始実績の有無より優先し、全量入荷なら `production_progress` に空文字を返す。
 
 - 開始画面 GET：明細の数量だけ使う（発注・累計開始・開始可能＝未生産・入荷済）。進捗名は出さない
-- 入荷画面 GET：`in_progress_qty_tan` を入荷可能として使う
+- 入荷画面 GET：明細は `forLine` の `in_progress_qty_tan`。待ち一覧と対象発注の1つの数は `forOrder` の同じキー。窓口では足さない
 
 **単位の当て方（⑤で確定）：** 行は明細の数量に同じ条件を当てる。まとめは発注全体の数量に同じ言葉を当てる（「発注の一部だけ開始」など）。別ルールは作らない。見る単位が違うだけである。
 
@@ -875,6 +922,8 @@ sequenceDiagram
 2. 開始後の付随は依頼先・出荷先・発注日・納期・入荷予定日・メモ（上記④）
 3. 入口の可否は決まり役 `canOpenStart` 1つ。発注詳細のボタンと GET `create` がそれを使う（上記④）
 4. POST の対象は外部設計の条件①（窓口）。入口の `canOpenStart` とは別である。未生産 0 は対象外にしない（上記④）
+5. 入荷 GET の入荷可能は、明細が `forLine`、発注のまとめが `forOrder`（上記④）
+6. 入荷本体の上限は `forLine`。開始実績の有無は実績表の `exists`。同一明細2行は合算しない（上記④）
 
 揃っていることの要約：
 
@@ -886,7 +935,11 @@ sequenceDiagram
 - `ok` の案内は「生産開始を登録しました。」。窓口が `session('success')` に載せる
 - 引当を減らせないときは `InvalidArgumentException`（開始専用の例外は作らない）。開始の消費に備考は書かない
 - 入口の可否は決まり役 `canOpenStart`。発注詳細と GET `create` が同じ判定を見る。窓口は中身を書かない。キャンセル済みは対象外。否のGETは詳細へ戻して共通エラーを出すが、詳細を普通に開いたときはこのエラーを出さない。A／B／Dにせず、可のときだけ印を発行する
-- 入荷GETの入荷可能は決まり役の `in_progress_qty_tan`。失敗は例外の一文（A/B/Dにしない）
+- 入荷GETの入荷可能は決まり役の `in_progress_qty_tan`。明細は `forLine`、待ち一覧と対象発注は `forOrder`。失敗は例外の一文（A/B/Dにしない）
+- 入荷 POST の許可は `StoreReceivingRequest`。今の入荷画面が送る項目。種別で分けない。許可外は 403。A／B／Dにしない
+- 入荷本体の追加入荷可能は `forLine`。開始実績の有無は実績表に行があるか。同じ明細が2行なら合算せず止める
+- 入荷の反映できない一文は「登録できませんでした。内容は変わっていません。もう一度「入荷を登録」を押してください。」`kind` は使わない
+- 入荷の成功先は今の入荷一覧。`message` は今どおり入荷番号付き
 - 決まり役の戻りは `forLine` / `forOrder` の同じキー。一覧検索は生機が進捗名、糸・製品が工程
 - 開始後の付随は依頼先・出荷先・発注日・納期・入荷予定日・メモ。`status` の変更と工程は通さない
 - 一覧の `patchArrival` は入荷予定日とメモ。開始後も通す

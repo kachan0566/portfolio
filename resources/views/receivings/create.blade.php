@@ -40,7 +40,13 @@
                 <div class="table-wrap">
                     <table class="data">
                         <thead>
-                            <tr><th>発注番号</th><th>仕入先</th><th>品番</th><th class="num">残数</th><th>状態</th></tr>
+                            <tr>
+                                <th>発注番号</th>
+                                <th>仕入先</th>
+                                <th>品番</th>
+                                <th class="num">{{ $type === PurchaseOrderType::GREIGE ? '入荷可能' : '残数' }}</th>
+                                <th>状態</th>
+                            </tr>
                         </thead>
                         <tbody>
                             @forelse ($pending as $po)
@@ -56,6 +62,8 @@
                                     <td class="num mono">
                                         @if ($type === PurchaseOrderType::YARN)
                                             {{ number_format($rem, 2) }} kg
+                                        @elseif ($type === PurchaseOrderType::GREIGE)
+                                            {{ \App\Support\Qty\QtyHelper::formatTanCount((float) ($po->receivable_qty_tan ?? 0)) }}反
                                         @else
                                             @include('partials.qty.qty-roll-stock', [
                                                 'tan' => (float) ($po->remaining_tan ?? 0),
@@ -89,14 +97,18 @@
                             <select class="select" id="po" name="po_id">
                                 @foreach ($pending as $po)
                                     @php
-                                        $remainingLabel = $type === PurchaseOrderType::YARN
-                                            ? number_format(\App\Models\Purchase\PurchaseOrder::remainingQtyFor((int) $po->id, $po), 2).' kg'
-                                            : \App\Support\Qty\QtyHelper::formatTanCount((float) ($po->remaining_tan ?? 0)).'反 / '
+                                        if ($type === PurchaseOrderType::YARN) {
+                                            $qtyLabel = '残 '.number_format(\App\Models\Purchase\PurchaseOrder::remainingQtyFor((int) $po->id, $po), 2).' kg';
+                                        } elseif ($type === PurchaseOrderType::GREIGE) {
+                                            $qtyLabel = '入荷可能 '.\App\Support\Qty\QtyHelper::formatTanCount((float) ($po->receivable_qty_tan ?? 0)).'反';
+                                        } else {
+                                            $qtyLabel = '残 '.\App\Support\Qty\QtyHelper::formatTanCount((float) ($po->remaining_tan ?? 0)).'反 / '
                                                 .\App\Support\Qty\QtyHelper::formatMeters((float) ($po->remaining_planned_meters ?? 0)).'m（予定）';
+                                        }
                                     @endphp
                                     <option value="{{ $po->id }}">
                                         {{ $po->code }} ／ {{ $po->sku }}
-                                        （残 {{ $remainingLabel }}）
+                                        （{{ $qtyLabel }}）
                                     </option>
                                 @endforeach
                             </select>

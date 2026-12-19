@@ -3,6 +3,7 @@
 namespace Tests\Feature\Purchase;
 
 use App\Models\Master\Greige;
+use App\Models\Master\Material;
 use App\Models\Master\Product;
 use App\Models\Master\ShipTo;
 use App\Models\Master\Supplier;
@@ -159,6 +160,57 @@ trait PreparesGreigeProductionStartOrders
         $this->addReceivingQty($order->lines[2], '3.00');
 
         return $order->fresh(['lines.greige']);
+    }
+
+    /**
+     * 生機入荷の混在明細。AとCは入荷可能が正、Bは開始なし、Dは開始分がすべて入荷済み。
+     *
+     * @return PurchaseOrder  明細と生機マスタを読み込んだ発注。行順は line_no（A, B, C, D）
+     */
+    private function makeReceivingMixedLines(): PurchaseOrder
+    {
+        $order = $this->makeOrder(PurchaseOrderType::GREIGE, PurchaseOrderStatus::ORDERED, [
+            ['qty_tan' => '10.00', 'received_qty_tan' => '2.00'],
+            ['qty_tan' => '8.00'],
+            ['qty_tan' => '5.00', 'received_qty_tan' => '3.00'],
+            ['qty_tan' => '4.00', 'received_qty_tan' => '2.00'],
+        ]);
+        $this->addStartQty($order, $order->lines[0], '3.00', self::REQUEST_ID_P);
+        $this->addStartQty($order, $order->lines[2], '5.00', self::REQUEST_ID_Q);
+        $this->addStartQty($order, $order->lines[3], '2.00', self::REQUEST_ID_R);
+        $this->addReceivingQty($order->lines[0], '2.00');
+        $this->addReceivingQty($order->lines[2], '3.00');
+        $this->addReceivingQty($order->lines[3], '2.00');
+
+        return $order->fresh(['lines.greige']);
+    }
+
+    /**
+     * 仕様の「糸残100kg」。開始実績は置かない。既存シーダーの発注は使わない。
+     *
+     * @return PurchaseOrder  明細と糸マスタを読み込んだ糸発注
+     */
+    private function makeYarnRemaining100Kg(): PurchaseOrder
+    {
+        $material = Material::query()->create([
+            'sku' => 'Y-R08-01',
+            'type' => Material::TYPE_YARN,
+            'name' => 'テスト糸',
+            'unit' => 'kg',
+        ]);
+        $order = $this->makeOrder(PurchaseOrderType::YARN, PurchaseOrderStatus::ORDERED, [
+            ['qty_tan' => '0.00'],
+        ]);
+        $order->lines[0]->update([
+            'material_id' => $material->id,
+            'qty_kg' => 100,
+            'received_qty_kg' => 0,
+            'qty_tan' => 0,
+            'meters_per_tan' => null,
+            'greige_id' => null,
+        ]);
+
+        return $order->fresh(['lines.material']);
     }
 
     /**
