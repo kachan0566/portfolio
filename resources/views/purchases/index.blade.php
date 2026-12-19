@@ -44,7 +44,7 @@
                 'sku' => ['label' => '品番'],
                 'due' => ['label' => '納期'],
                 'status' => [
-                    'label' => '工程',
+                    'label' => '工程／進捗',
                     'options' => $statusOptions,
                 ],
             ],
@@ -69,7 +69,7 @@
                     </thead>
                     <tbody>
                         @foreach ($purchases as $po)
-                            <tr>
+                            <tr data-sku="{{ $po->sku }}">
                                 <td>
                                     <span class="badge badge-indigo badge--plain">{{ $po->type_label }}</span>
                                     <div class="code-cell" style="margin-top:4px;font-size:12px;">
@@ -93,7 +93,21 @@
                                         'search' => $search,
                                     ])
                                 </td>
-                                <td><span class="badge badge-indigo badge--plain">{{ $po->line_stage ?? $po->stage }}</span></td>
+                                {{-- 生機は決まり役 forLine の進捗を同じマスに並べる。列は増やさない。ここで計算しない --}}
+                                <td>
+                                    @if (($po->type ?? '') === \App\Support\Purchase\PurchaseOrderType::GREIGE)
+                                        <div class="greige-index-progress" style="display:flex;gap:6px;flex-wrap:wrap;">
+                                            @if (($po->production_progress ?? '') !== '')
+                                                <span class="badge badge-indigo badge--plain">{{ $po->production_progress }}</span>
+                                            @endif
+                                            @if (($po->receiving_progress ?? '') !== '')
+                                                <span class="badge badge-indigo badge--plain">{{ $po->receiving_progress }}</span>
+                                            @endif
+                                        </div>
+                                    @else
+                                        <span class="badge badge-indigo badge--plain">{{ $po->line_stage ?? $po->stage }}</span>
+                                    @endif
+                                </td>
                                 <td>
                                     @if ($po->material_shortage)
                                         <span class="badge badge-rose">不足</span>

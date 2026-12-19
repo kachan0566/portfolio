@@ -6,6 +6,7 @@ use App\Models\Order\Order;
 use App\Models\Master\Supplier;
 use App\Models\Master\ShipTo;
 use App\Support\Core\DemoData;
+use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Purchase\PurchaseOrderDisplay;
 use App\Support\Purchase\PurchaseOrderLineDisplay;
 use App\Support\Purchase\PurchaseOrderStages;
@@ -336,6 +337,17 @@ class PurchaseOrder extends Model
             ->all();
     }
 
+    /**
+     * 発注一覧の1行（明細単位）を組み立てる。
+     *
+     * 処理の流れ:
+     * 1. 発注ヘッダの表示行を土台にし、この明細の品番・数量を上書きする
+     * 2. 工程ラベル（stage / line_stage）は今どおり PurchaseOrderLineDisplay。他画面用に残す
+     * 3. 生機だけ、決まり役 forLine の進捗名を載せる。stage は置き換えない。足し算はしない
+     *
+     * @param  PurchaseOrderLine  $line  この行にする発注明細
+     * @return object  一覧1行。生機は production_progress と receiving_progress を持つ
+     */
     public function lineToDisplayObject(PurchaseOrderLine $line): object
     {
         $header = $this->toDisplayObject();
@@ -401,6 +413,12 @@ class PurchaseOrder extends Model
         $row['stage'] = $lineStage;
         $row['line_stage'] = $lineStage;
         $row['progress'] = PurchaseOrderLineDisplay::progressPercent($this, $line);
+
+        if ($type === PurchaseOrderType::GREIGE) {
+            $qty = GreigeProductionProgress::forLine($line);
+            $row['production_progress'] = $qty['production_progress'];
+            $row['receiving_progress'] = $qty['receiving_progress'];
+        }
 
         return (object) $row;
     }

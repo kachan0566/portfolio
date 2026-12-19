@@ -55,12 +55,34 @@
                 <div class="kpi__sub">標準反長 {{ $purchase->meters_per_tan ?? $product?->meters_per_tan }}m/反</div>
             @endif
         </div>
-        <div class="kpi">
-            <div class="kpi__icon tone-indigo">@include('partials.ui.icon', ['name' => 'archive'])</div>
-            <div class="kpi__label">工程</div>
-            <div class="kpi__value" style="font-size:18px;"><span class="badge badge-indigo badge--plain">{{ $purchase->stage }}</span></div>
-            <div class="kpi__sub">発注日 {{ $purchase->order_date }}</div>
-        </div>
+        @if ($purchase->type === \App\Support\Purchase\PurchaseOrderType::GREIGE && is_array($greigeOrderProgress ?? null))
+            <div class="kpi" id="greige-kpi-production-progress">
+                <div class="kpi__icon tone-indigo">@include('partials.ui.icon', ['name' => 'archive'])</div>
+                <div class="kpi__label">生産進捗</div>
+                <div class="kpi__value" style="font-size:18px;">
+                    @if ($greigeOrderProgress['production_progress'] !== '')
+                        <span class="badge badge-indigo badge--plain">{{ $greigeOrderProgress['production_progress'] }}</span>
+                    @endif
+                </div>
+                <div class="kpi__sub">発注日 {{ $purchase->order_date }}</div>
+            </div>
+            <div class="kpi" id="greige-kpi-receiving-progress">
+                <div class="kpi__icon tone-indigo">@include('partials.ui.icon', ['name' => 'archive'])</div>
+                <div class="kpi__label">入荷進捗</div>
+                <div class="kpi__value" style="font-size:18px;">
+                    @if ($greigeOrderProgress['receiving_progress'] !== '')
+                        <span class="badge badge-indigo badge--plain">{{ $greigeOrderProgress['receiving_progress'] }}</span>
+                    @endif
+                </div>
+            </div>
+        @else
+            <div class="kpi">
+                <div class="kpi__icon tone-indigo">@include('partials.ui.icon', ['name' => 'archive'])</div>
+                <div class="kpi__label">工程</div>
+                <div class="kpi__value" style="font-size:18px;"><span class="badge badge-indigo badge--plain">{{ $purchase->stage }}</span></div>
+                <div class="kpi__sub">発注日 {{ $purchase->order_date }}</div>
+            </div>
+        @endif
         <div class="kpi">
             <div class="kpi__icon {{ $purchase->material_shortage ? 'tone-rose' : 'tone-green' }}">@include('partials.ui.icon', ['name' => 'archive'])</div>
             <div class="kpi__label">材料不足</div>
@@ -119,7 +141,11 @@
                         <a href="{{ route('purchases.greige-production-start.create', $purchase->id) }}" class="btn btn-primary">生産開始</a>
                     @endif
                 </div>
-                <div class="card__body"></div>
+                <div class="card__body">
+                    @include('purchases.partials.show-production-status', [
+                        'greigeLineProgress' => $greigeLineProgress ?? [],
+                    ])
+                </div>
             </div>
         @else
             <div class="card">

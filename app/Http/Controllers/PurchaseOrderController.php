@@ -42,13 +42,16 @@ class PurchaseOrderController extends Controller
     /**
      * 発注一覧を検索・絞り込みし、不足フラグを付与して表示する。
      *
+     * 生機の工程／進捗は、行に載っている決まり役 forLine の名前で残す。ここで計算しない。
+     * 下書き・キャンセル済みは発注状態が先で、進捗名では残さない。
+     *
      * @param  Request  $request  一覧の検索クエリ
      * @return View  purchases.index
      */
     public function index(Request $request): View
     {
         $search = ListSearch::params($request);
-        $statusOptions = PurchaseOrderDisplay::filterOptions();
+        $statusOptions = PurchaseOrderDisplay::purchaseIndexFilterOptions();
 
         $purchases = ListSearch::filter(
             DemoData::purchaseOrderIndexRows()->map(fn ($po) => $this->enrichPurchaseLine($po)),
@@ -56,9 +59,7 @@ class PurchaseOrderController extends Controller
             [
                 'date_field' => 'eta',
                 'status_field' => 'stage',
-                'status_resolver' => function ($item, $status) {
-                    return ($item->stage ?? '') === $status;
-                },
+                'status_resolver' => fn ($item, $status) => $this->indexStatusMatches($item, $status),
             ]
         );
 
@@ -73,7 +74,7 @@ class PurchaseOrderController extends Controller
      * 発注詳細（明細・入荷・糸／生機不足）を表示する。
      *
      * 生機の「生産開始」を出すかは、決まり役 canOpenStart の結果だけを見る。
-     * 種類・状態・未生産の判定は、このメソッドに書かない。
+     * 生機の数量と進捗名は決まり役の結果を渡す。足し算はこのメソッドに書かない。
      *
      * @param  int  $purchase  発注の内部 ID
      * @return View  purchases.show
@@ -108,6 +109,7 @@ class PurchaseOrderController extends Controller
             ])
             ->find($purchase->id);
 
+        $isGreige = $poModel !== null && $purchase->type === PurchaseOrderType::GREIGE;
         $orderLines = $poModel !== null
             ? PurchaseOrderShowData::orderLines($poModel)
             : [];
@@ -117,25 +119,38 @@ class PurchaseOrderController extends Controller
         $receivedDetailRows = $poModel !== null
             ? PurchaseOrderShowData::receivedDetailRows($poModel)
             : [];
+        $canOpenStart = $isGreige
+            && GreigeProductionProgress::canOpenStart($poModel);
+        $greigeOrderProgress = $isGreige
+            ? GreigeProductionProgress::forOrder($poModel)
+            : null;
+        $greigeLineProgress = $isGreige
+            ? $this->greigeProductionStatusLines($poModel)
+            : [];
+        $isProduct = $purchase->type === PurchaseOrderType::PRODUCT;
+        $product = $isProduct
+            ? MasterCatalog::findProduct((int) $purchase->product_id)
+            : null;
+        $greige = match ($purchase->type) {
+            PurchaseOrderType::GREIGE => MasterCatalog::findGreige((string) ($purchase->greige_sku ?? $purchase->sku)),
+            PurchaseOrderType::PRODUCT => MasterCatalog::findGreigeByProductId((int) $purchase->product_id),
+            default => null,
+        };
+        $greigeStock = $isProduct
+            ? GreigeInventory::forPurchase($purchase->id)
+            : null;
 
         return view('purchases.show', [
             'purchase' => $purchase,
-            'canOpenStart' => $poModel !== null
-                && GreigeProductionProgress::canOpenStart($poModel),
+            'canOpenStart' => $canOpenStart,
+            'greigeOrderProgress' => $greigeOrderProgress,
+            'greigeLineProgress' => $greigeLineProgress,
             'orderLines' => $orderLines,
             'receivingBySku' => $receivingBySku,
             'receivedDetailRows' => $receivedDetailRows,
-            'product' => $purchase->type === PurchaseOrderType::PRODUCT
-                ? MasterCatalog::findProduct((int) $purchase->product_id)
-                : null,
-            'greige' => match ($purchase->type) {
-                PurchaseOrderType::GREIGE => MasterCatalog::findGreige((string) ($purchase->greige_sku ?? $purchase->sku)),
-                PurchaseOrderType::PRODUCT => MasterCatalog::findGreigeByProductId((int) $purchase->product_id),
-                default => null,
-            },
-            'greigeStock' => $purchase->type === PurchaseOrderType::PRODUCT
-                ? GreigeInventory::forPurchase($purchase->id)
-                : null,
+            'product' => $product,
+            'greige' => $greige,
+            'greigeStock' => $greigeStock,
             'yarnShortages' => $yarnShortages,
             'greigeShortage' => $greigeShortage,
         ]);
@@ -606,6 +621,37 @@ class PurchaseOrderController extends Controller
     }
 
     /**
+     * 一覧の工程／進捗検索で、この行を残すかを返す。
+     *
+     * 処理の流れ:
+     * 1. 生機の下書きは「下書き」だけ。進捗名では残さない
+     * 2. 生機のキャンセル済みは「キャンセル」だけ。進捗名では残さない
+     * 3. それ以外の生機は、行に載っている forLine の生産進捗または入荷進捗が選んだ言葉と一致するとき残す
+     * 4. 糸・製品は今どおり工程ラベル（stage）
+     *
+     * @param  object  $item  一覧1行。生機は production_progress と receiving_progress を持つ
+     * @param  string  $status  検索で選んだ言葉
+     * @return bool  残すとき true
+     */
+    private function indexStatusMatches(object $item, string $status): bool
+    {
+        if (($item->type ?? '') === PurchaseOrderType::GREIGE) {
+            $orderStatus = (string) ($item->status ?? '');
+            if ($orderStatus === PurchaseOrderStatus::DRAFT) {
+                return $status === PurchaseOrderStages::LABEL_DRAFT;
+            }
+            if ($orderStatus === PurchaseOrderStatus::CANCELLED) {
+                return $status === PurchaseOrderStages::LABEL_CANCELLED;
+            }
+
+            return ($item->production_progress ?? '') === $status
+                || ($item->receiving_progress ?? '') === $status;
+        }
+
+        return ($item->stage ?? '') === $status;
+    }
+
+    /**
      * 生機の材料不足判定に使う、未開始分の必要糸量を返す。
      *
      * 処理の流れ:
@@ -626,6 +672,46 @@ class PurchaseOrderController extends Controller
         $lineId = isset($po->purchase_order_line_id) ? (int) $po->purchase_order_line_id : null;
 
         return (new GreigeProductionStartRegistrar)->yarnRequirementsForUnstarted($order, $lineId);
+    }
+
+    /**
+     * 発注詳細の生産状況に出す明細行を、決まり役から集める。
+     *
+     * 処理の流れ:
+     * 1. 明細を行番号順にする
+     * 2. 各明細で forLine を呼ぶ（発注・未生産・生産中・入荷済み・進捗名）
+     * 3. 品番は生機マスタの sku。数量の足し算はしない
+     *
+     * @param  PurchaseOrder  $order  生機発注。明細と生機マスタを読む
+     * @return list<array{
+     *     sku: string,
+     *     qty_tan: float,
+     *     started_qty_tan: float,
+     *     unstarted_qty_tan: float,
+     *     in_progress_qty_tan: float,
+     *     received_qty_tan: float,
+     *     production_progress: string,
+     *     receiving_progress: string
+     * }> 画面の行。並びは発注の明細順
+     */
+    private function greigeProductionStatusLines(PurchaseOrder $order): array
+    {
+        $rows = [];
+        foreach ($order->lines->sortBy('line_no') as $line) {
+            $qty = GreigeProductionProgress::forLine($line);
+            $rows[] = [
+                'sku' => (string) ($line->greige?->sku ?? ''),
+                'qty_tan' => $qty['qty_tan'],
+                'started_qty_tan' => $qty['started_qty_tan'],
+                'unstarted_qty_tan' => $qty['unstarted_qty_tan'],
+                'in_progress_qty_tan' => $qty['in_progress_qty_tan'],
+                'received_qty_tan' => $qty['received_qty_tan'],
+                'production_progress' => $qty['production_progress'],
+                'receiving_progress' => $qty['receiving_progress'],
+            ];
+        }
+
+        return $rows;
     }
 
     /**
