@@ -136,20 +136,26 @@ class PurchaseOrderDisplay
         return $options;
     }
 
+    /**
+     * 編集画面で生産工程を手で選んでよいか。
+     *
+     * 生機は開始の前でも後でも false（工程は編集から出さない）。
+     * 製品は入荷前なら true。糸は工程を手で置かないので false。
+     *
+     * @param  object  $po  発注の表示行。type と入荷数量の判定に使う
+     * @return bool  工程セレクトを出してよいとき true
+     */
     public static function manualStageEditable(object $po): bool
     {
         $type = (string) ($po->type ?? '');
-        if (! in_array($type, [PurchaseOrderType::GREIGE, PurchaseOrderType::PRODUCT], true)) {
+        if ($type === PurchaseOrderType::GREIGE) {
+            return false;
+        }
+        if ($type !== PurchaseOrderType::PRODUCT) {
             return false;
         }
 
         if (self::isPartial($po) || (string) ($po->status ?? '') === PurchaseOrderStatus::RECEIVED) {
-            return $type === PurchaseOrderType::PRODUCT
-                ? PurchaseOrder::receivedQtyFor((int) $po->id, $po) <= 0
-                : false;
-        }
-
-        if ($type === PurchaseOrderType::GREIGE) {
             return PurchaseOrder::receivedQtyFor((int) $po->id, $po) <= 0;
         }
 
