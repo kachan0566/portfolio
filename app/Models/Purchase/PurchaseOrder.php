@@ -265,9 +265,12 @@ class PurchaseOrder extends Model
             $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->greige?->sku ?? '—');
             $row['product'] = $greige?->name ?? '—';
             $row['unit'] = '反';
-            $row['qty_meters'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->qty_meters ?? 0)), 2);
-            $row['qty'] = $row['qty_meters'];
             $row['qty_tan'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_tan ?? 0));
+            $row['qty_meters'] = round(
+                (float) $this->lines->sum(fn ($line) => $this->greigeOrderedMetersForLine($line)),
+                2
+            );
+            $row['qty'] = $row['qty_meters'];
             $row['meters_per_tan'] = (int) ($detail?->meters_per_tan ?? DemoData::METERS_PER_TAN_GREIGE);
             $row['received'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->received_qty_m ?? 0)), 2);
             $row['yarn_requirements'] = DemoData::greigeYarnRequirements($sku, $row['qty_meters']);
@@ -375,9 +378,9 @@ class PurchaseOrder extends Model
             $row['sku'] = $line->skuLabel();
             $row['product'] = $line->greige?->name ?? '—';
             $row['unit'] = '反';
-            $row['qty_meters'] = (float) ($line->qty_meters ?? 0);
-            $row['qty'] = $row['qty_meters'];
             $row['qty_tan'] = (float) ($line->qty_tan ?? 0);
+            $row['qty_meters'] = $this->greigeOrderedMetersForLine($line);
+            $row['qty'] = $row['qty_meters'];
             $row['meters_per_tan'] = $line->metersPerTanValue();
             $row['remaining_tan'] = $line->remainingTan();
             $row['remaining_planned_meters'] = $line->remainingPlannedMeters();
@@ -431,6 +434,34 @@ class PurchaseOrder extends Model
             ->map(fn (PurchaseOrderLine $line) => $line->toDisplayRow())
             ->values()
             ->all();
+    }
+
+    /**
+     * 生機明細1行の発注mを返す。保存メートルが0なら、その明細の反数 × m/反で補う。
+     *
+     * 処理の流れ:
+     * 1. 明細の qty_meters が 0 より大きければ、その値を小数第2位で返す
+     * 2. 0 以下で qty_tan があるときは、その明細の meters_per_tan（無ければ生機の標準）で換算する
+     * 3. 反数も無ければ 0.0 を返す。先頭品番の m/反では換算しない
+     *
+     * @param  PurchaseOrderLine  $line  生機の発注明細。qty_meters・qty_tan・meters_per_tan を読む
+     * @return float  表示用の発注m。換算できないときは 0.0
+     */
+    private function greigeOrderedMetersForLine(PurchaseOrderLine $line): float
+    {
+        $meters = (float) ($line->qty_meters ?? 0);
+        if ($meters > 0) {
+            return round($meters, 2);
+        }
+
+        $qtyTan = (float) ($line->qty_tan ?? 0);
+        if ($qtyTan <= 0) {
+            return 0.0;
+        }
+
+        $perTan = (int) ($line->meters_per_tan ?? DemoData::METERS_PER_TAN_GREIGE);
+
+        return round($qtyTan * $perTan, 2);
     }
 
     /**

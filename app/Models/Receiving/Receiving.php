@@ -47,7 +47,14 @@ class Receiving extends Model
             ->values();
     }
 
-    /** @return list<object> */
+    /**
+     * 入荷1件を、明細ごとの一覧行に分解する。
+     *
+     * 発注 ID は明細から載せる。一覧画面はこれを使い、全発注を番号で探し直さない。
+     * 明細が無いときは po_id を null にして、リンクを出さない。
+     *
+     * @return list<object>  一覧1行。po_id / po_code を含む
+     */
     public function toDisplayObjects(): array
     {
         $lines = $this->lines->sortBy('line_no');
@@ -56,6 +63,7 @@ class Receiving extends Model
                 'id' => $this->id,
                 'code' => $this->code,
                 'line_no' => null,
+                'po_id' => null,
                 'po_code' => '—',
                 'po_type' => PurchaseOrderType::PRODUCT,
                 'supplier' => '—',

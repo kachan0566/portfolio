@@ -94,8 +94,8 @@ class ReceivingController extends Controller
      * 入荷入力を正規化し、ReceivingRegistrar で登録する。
      *
      * 処理の流れ:
-     * 1. FormRequest が許可外を拒否したあと、発注を読む。無ければ同じ入荷画面へ戻す
-     * 2. 明細を今どおりそろえる。0 件なら同じ入荷画面へ戻す。追加入荷可能は見ない
+     * 1. FormRequest が許可外を拒否したあと、発注を ID で1件読む。全件は読まない。無ければ同じ入荷画面へ戻す
+     * 2. 明細を今どおりそろえる。0 件なら同じ入荷画面へ戻す。追加入荷可能は見ない。複数明細もこの発注の entries として渡す
      * 3. 本体 register を呼ぶ。成功なら入荷一覧へ、message を載せる
      * 4. 本体が InvalidArgumentException を投げたら、同じ入荷画面の赤い枠にその文言を出す。A／B／D にはしない
      *
@@ -107,8 +107,8 @@ class ReceivingController extends Controller
         $poId = (int) $request->input('po_id');
         $date = (string) $request->input('date', date('Y-m-d'));
 
-        $po = DemoData::purchaseOrders()->firstWhere('id', $poId);
-        if (! $po) {
+        $po = PurchaseOrder::query()->find($poId);
+        if ($po === null) {
             return redirect()->route('receivings.create', ['type' => $request->input('type')])
                 ->with('error', '発注が見つかりません。');
         }

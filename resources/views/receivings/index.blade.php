@@ -52,7 +52,7 @@
                         @foreach ($receivings as $r)
                             @php
                                 $poType = $r->po_type ?? PurchaseOrderType::PRODUCT;
-                                $poId = \App\Support\Core\DemoData::purchaseOrders()->firstWhere('code', $r->po_code)?->id;
+                                $poId = (int) ($r->po_id ?? 0);
                                 $lineNo = $r->line_no ?? 1;
                                 $lineCount = $r->line_count ?? 1;
                                 $receivingLineId = $r->receiving_line_id ?? null;

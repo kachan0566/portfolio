@@ -83,6 +83,28 @@ class ReceivingTest extends TestCase
         $response->assertSee('2反 / 105.75m');
     }
 
+    /**
+     * 入荷一覧の発注番号リンクは、行に載っている発注 ID を使う。
+     *
+     * 全発注を番号で探し直さない。明細のない入荷でも一覧は開ける。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_receiving_index_links_purchase_code_using_row_po_id(): void
+    {
+        $po = PurchaseOrder::query()->where('code', 'PO-G-2606-002')->firstOrFail();
+
+        $response = $this->get(route('receivings.index'));
+
+        $response->assertOk();
+        $response->assertSee(route('purchases.show', $po->id), false);
+        $response->assertSee($po->code, false);
+        $this->assertStringNotContainsString(
+            'DemoData::purchaseOrders()',
+            (string) file_get_contents(resource_path('views/receivings/index.blade.php')),
+        );
+    }
+
     public function test_yarn_receiving_registers_movements_and_po_line(): void
     {
         $before = YarnInventory::effectiveStockKg(1);
