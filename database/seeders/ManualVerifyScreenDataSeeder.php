@@ -25,7 +25,7 @@ use RuntimeException;
 /**
  * 検証用 MySQL（portfolio_verify）へ、未実施のブラウザ手動確認用の発注を入れる。
  *
- * 開発用 portfolio では実行しない。性能の約1万件は待ち一覧を埋めるため、ここでは作らない。
+ * 開発用 portfolio では実行しない。性能の約1万件は PerformanceVerifySeeder が入れる。
  */
 class ManualVerifyScreenDataSeeder extends Seeder
 {
