@@ -23,16 +23,12 @@
         </div>
     @endif
 
-    @php
-        $orderCount = $purchases->pluck('id')->unique()->count();
-    @endphp
-
     <div class="card">
         <div class="card__head">
-            <h2 class="card__title">発注一覧（{{ $purchases->count() }} 行 / {{ $orderCount }} 件）</h2>
+            <h2 class="card__title">発注一覧（{{ $purchases->count() }} 件）</h2>
             <div class="legend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;">
                 @foreach (\App\Support\Purchase\PurchaseOrderType::all() as $t)
-                    <span>{{ \App\Support\Purchase\PurchaseOrderType::label($t) }} {{ $purchases->where('type', $t)->pluck('id')->unique()->count() }}</span>
+                    <span>{{ \App\Support\Purchase\PurchaseOrderType::label($t) }} {{ $purchases->where('type', $t)->count() }}</span>
                 @endforeach
             </div>
         </div>
@@ -76,7 +72,13 @@
                                         <a href="{{ route('purchases.show', $po->id) }}" class="link-strong">{{ $po->code }}</a>
                                     </div>
                                 </td>
-                                <td class="code-cell t-strong">{{ $po->sku }}</td>
+                                <td class="code-cell t-strong">
+                                    @forelse ($po->skus ?? [] as $lineSku)
+                                        <div style="white-space:nowrap;">{{ $lineSku }}</div>
+                                    @empty
+                                        —
+                                    @endforelse
+                                </td>
                                 <td class="num mono">@include('partials.purchase.purchase-qty', ['purchase' => $po])</td>
                                 <td>{{ $po->supplier }}</td>
                                 <td>{{ $po->ship_to }}</td>
@@ -85,7 +87,7 @@
                                     'purchase' => $po,
                                     'search' => $search,
                                 ])
-                                {{-- 生機は決まり役 forLine の進捗を同じマスに並べる。列は増やさない。ここで計算しない --}}
+                                {{-- 生機は決まり役 forOrder の進捗を同じマスに並べる。列は増やさない。ここで計算しない --}}
                                 <td>
                                     @if (($po->type ?? '') === \App\Support\Purchase\PurchaseOrderType::GREIGE)
                                         <div class="greige-index-progress" style="display:flex;gap:6px;flex-wrap:wrap;">

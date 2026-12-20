@@ -208,6 +208,16 @@ class PurchaseOrder extends Model
         return $po?->toDisplayObject();
     }
 
+    /**
+     * 発注1件を画面用の1行にする。品番は明細をまとめ、生機の進捗は発注全体の決まり役を載せる。
+     *
+     * 処理の流れ:
+     * 1. 依頼先・納期など、発注ヘッダの共通項目を載せる
+     * 2. 種別ごとに明細の品番配列・数量合計を載せる。sku は検索用の文字、skus は一覧の縦並び用
+     * 3. 生機だけ forOrder の進捗名を載せる。工程ラベルは発注全体の PurchaseOrderDisplay
+     *
+     * @return object  発注1件分の表示行。skus は list<string>
+     */
     public function toDisplayObject(): object
     {
         $type = $this->type;
@@ -250,8 +260,10 @@ class PurchaseOrder extends Model
 
         if ($type === PurchaseOrderType::YARN) {
             $material = $detail?->material;
+            $skus = $this->lineSkuList(fn ($line) => $line->material?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['material_id'] = $detail?->material_id;
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->material?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['product'] = $material?->name ?? '—';
             $row['unit'] = 'kg';
             $row['qty_kg'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_kg ?? 0));
@@ -261,8 +273,10 @@ class PurchaseOrder extends Model
         } elseif ($type === PurchaseOrderType::GREIGE) {
             $greige = $detail?->greige;
             $sku = $greige?->sku ?? '—';
+            $skus = $this->lineSkuList(fn ($line) => $line->greige?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['greige_sku'] = $sku;
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->greige?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['product'] = $greige?->name ?? '—';
             $row['unit'] = '反';
             $row['qty_tan'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_tan ?? 0));
@@ -278,12 +292,17 @@ class PurchaseOrder extends Model
                 ?: PurchaseOrderStages::normalizeGreigeManualStage($detail?->stage);
             $row['finish_date'] = $detail?->finish_date?->toDateString()
                 ?? $this->due_date?->toDateString();
+            $qty = GreigeProductionProgress::forOrder($this);
+            $row['production_progress'] = $qty['production_progress'];
+            $row['receiving_progress'] = $qty['receiving_progress'];
         } else {
             $product = $detail?->product;
             $productId = (int) ($detail?->product_id ?? 0);
+            $skus = $this->lineSkuList(fn ($line) => $line->product?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['product_id'] = $productId;
             $row['product'] = $product?->sku ?? '—';
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->product?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['unit'] = $product?->unit ?? '反';
             $row['qty_meters'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->qty_meters ?? 0)), 2);
             $row['qty_tan'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_tan ?? 0));
@@ -465,25 +484,38 @@ class PurchaseOrder extends Model
     }
 
     /**
-     * @param  callable(PurchaseOrderLine): string  $skuResolver
+     * 明細から品番を集め、空と「—」を除いて重複なしで返す。
+     *
+     * @param  callable(PurchaseOrderLine): string  $skuResolver  明細1行から品番を取る
+     * @return list<string>  行番号順。無いときは空
      */
-    private function summarizeLineSkus(callable $skuResolver): string
+    private function lineSkuList(callable $skuResolver): array
     {
-        $skus = $this->lines
+        return $this->lines
             ->map($skuResolver)
             ->filter(fn ($sku) => $sku !== '' && $sku !== '—')
             ->unique()
-            ->values();
+            ->values()
+            ->all();
+    }
 
-        if ($skus->isEmpty()) {
+    /**
+     * 品番配列を検索・data-sku 用の1本の文字にする。
+     *
+     * @param  list<string>  $skus  lineSkuList の結果
+     * @return string  1件ならその品番。複数はカンマ区切り。無ければ —
+     */
+    private function summarizeSkus(array $skus): string
+    {
+        if ($skus === []) {
             return '—';
         }
 
-        if ($skus->count() === 1) {
-            return (string) $skus->first();
+        if (count($skus) === 1) {
+            return (string) $skus[0];
         }
 
-        return $skus->implode(', ');
+        return implode(', ', $skus);
     }
 
     /** 受注画面の「発注紐づけ」用。製品発注のみ product_id を返す */

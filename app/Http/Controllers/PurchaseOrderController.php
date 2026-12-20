@@ -47,7 +47,7 @@ class PurchaseOrderController extends Controller
     /**
      * 発注一覧を検索・絞り込みし、不足フラグを付与して表示する。
      *
-     * 生機の工程／進捗は、行に載っている決まり役 forLine の名前で残す。ここで計算しない。
+     * 1行は発注1件。生機の工程／進捗は、行に載っている決まり役 forOrder の名前で残す。ここで計算しない。
      * 下書き・キャンセル済みは発注状態が先で、進捗名では残さない。
      *
      * @param  Request  $request  一覧の検索クエリ
@@ -59,7 +59,7 @@ class PurchaseOrderController extends Controller
         $statusOptions = PurchaseOrderDisplay::purchaseIndexFilterOptions();
 
         $purchases = ListSearch::filter(
-            DemoData::purchaseOrderIndexRows()->map(fn ($po) => $this->enrichPurchaseLine($po)),
+            DemoData::purchaseOrders()->map(fn ($po) => $this->enrichPurchaseLine($po)),
             $search,
             [
                 'date_field' => 'eta',
@@ -654,10 +654,10 @@ class PurchaseOrderController extends Controller
      * 処理の流れ:
      * 1. 生機の下書きは「下書き」だけ。進捗名では残さない
      * 2. 生機のキャンセル済みは「キャンセル」だけ。進捗名では残さない
-     * 3. それ以外の生機は、行に載っている forLine の生産進捗または入荷進捗が選んだ言葉と一致するとき残す
+     * 3. それ以外の生機は、行に載っている forOrder の生産進捗または入荷進捗が選んだ言葉と一致するとき残す
      * 4. 糸・製品は今どおり工程ラベル（stage）
      *
-     * @param  object  $item  一覧1行。生機は production_progress と receiving_progress を持つ
+     * @param  object  $item  一覧1行（発注1件）。生機は production_progress と receiving_progress を持つ
      * @param  string  $status  検索で選んだ言葉
      * @return bool  残すとき true
      */
@@ -684,7 +684,7 @@ class PurchaseOrderController extends Controller
      *
      * 処理の流れ:
      * 1. 表示行の発注 ID から発注を読む。無ければ空
-     * 2. 一覧行なら purchase_order_line_id を渡し、その明細の未開始分だけを見る
+     * 2. 明細IDがあるときだけ、その明細の未開始分に絞る。一覧は発注全体
      * 3. 本体の yarnRequirementsForUnstarted に任せる。DemoData は使わない
      *
      * @param  object  $po  詳細または一覧の表示行。id と任意で purchase_order_line_id を持つ

@@ -2,12 +2,16 @@
 
 namespace Tests\Feature\Purchase;
 
+use App\Models\Master\Product;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Services\Receiving\ReceivingRegistrar;
 use App\Support\Purchase\PurchaseOrderStages;
 use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Qty\QtyHelper;
+use DOMDocument;
+use DOMElement;
+use DOMXPath;
 use Database\Seeders\MasterCatalogSeeder;
 use Database\Seeders\MasterFoundationSeeder;
 use Database\Seeders\OrderSeeder;
@@ -28,7 +32,7 @@ class PurchaseOrderIndexLineDisplayTest extends TestCase
         $this->seed(PurchaseOrderSeeder::class);
     }
 
-    public function test_index_shows_each_line_for_multi_line_purchase(): void
+    public function test_index_shows_one_row_for_multi_line_purchase(): void
     {
         $po = PurchaseOrder::query()->create([
             'code' => 'PO-P-INDEX-001',
@@ -57,15 +61,24 @@ class PurchaseOrderIndexLineDisplayTest extends TestCase
             'stage' => PurchaseOrderStages::PRODUCT_DYEING,
         ]);
 
+        $product6Sku = Product::query()->find(6)?->sku;
+        $product7Sku = Product::query()->find(7)?->sku;
+        $this->assertNotNull($product6Sku);
+        $this->assertNotNull($product7Sku);
+
         $response = $this->get(route('purchases.index'));
 
         $response->assertOk();
-        $response->assertSee('PO-P-INDEX-001', false);
+        $html = $response->getContent();
+        $this->assertSame(1, substr_count($html, '>PO-P-INDEX-001</a>'));
+        $rowHtml = $this->indexRowHtmlByCode($html, 'PO-P-INDEX-001');
+        $this->assertStringContainsString('<div>'.$product6Sku.'</div>', $rowHtml);
+        $this->assertStringContainsString('<div>'.$product7Sku.'</div>', $rowHtml);
         $response->assertSee('name="expected_arrival_date"', false);
         $response->assertSee('name="arrival_memo"', false);
     }
 
-    public function test_index_shows_per_line_stage_when_only_one_line_received(): void
+    public function test_index_shows_one_order_stage_when_only_one_line_received(): void
     {
         $po = PurchaseOrder::query()->create([
             'code' => 'PO-P-INDEX-002',
@@ -87,7 +100,7 @@ class PurchaseOrderIndexLineDisplayTest extends TestCase
             'received_qty_m' => 0,
             'stage' => PurchaseOrderStages::PRODUCT_DYEING,
         ]);
-        $line2 = PurchaseOrderLine::query()->create([
+        PurchaseOrderLine::query()->create([
             'purchase_order_id' => $po->id,
             'line_no' => 2,
             'product_id' => 7,
@@ -111,8 +124,12 @@ class PurchaseOrderIndexLineDisplayTest extends TestCase
         $response = $this->get(route('purchases.index'));
 
         $response->assertOk();
-        $response->assertSee(PurchaseOrderStages::PRODUCT_IN_STOCK.PurchaseOrderStages::PARTIAL_SUFFIX, false);
-        $response->assertSee(PurchaseOrderStages::PRODUCT_DYEING, false);
+        $rowHtml = $this->indexRowHtmlByCode((string) $response->getContent(), 'PO-P-INDEX-002');
+        $this->assertStringContainsString(
+            PurchaseOrderStages::PRODUCT_IN_STOCK.PurchaseOrderStages::PARTIAL_SUFFIX,
+            $rowHtml,
+        );
+        $this->assertStringNotContainsString(PurchaseOrderStages::PRODUCT_DYEING, $rowHtml);
     }
 
     public function test_index_filters_by_line_sku(): void
@@ -205,5 +222,24 @@ class PurchaseOrderIndexLineDisplayTest extends TestCase
         $index = $this->get(route('purchases.index'));
         $index->assertSee(PurchaseOrderStages::PRODUCT_DYEING, false);
         $this->assertNotNull($line1->fresh());
+    }
+
+    /**
+     * 発注番号の一覧行の HTML を返す。
+     *
+     * @param  string  $html  発注一覧の HTML
+     * @param  string  $code  発注番号
+     * @return string  その行の HTML
+     */
+    private function indexRowHtmlByCode(string $html, string $code): string
+    {
+        $document = new DOMDocument();
+        $loaded = $document->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NOERROR);
+        $this->assertTrue($loaded);
+        $xpath = new DOMXPath($document);
+        $row = $xpath->query('//a[normalize-space()="'.$code.'"]/ancestor::tr[1]')->item(0);
+        $this->assertInstanceOf(DOMElement::class, $row, '発注番号 '.$code.' の行がない');
+
+        return $row->ownerDocument?->saveHTML($row) ?? '';
     }
 }

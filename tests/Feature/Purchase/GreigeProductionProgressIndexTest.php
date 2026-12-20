@@ -19,7 +19,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /**
- * 発注一覧の生機行が、決まり役 forLine の進捗を工程マスに並べ、明細単位で検索できることを確認する。
+ * 発注一覧の生機行が、決まり役 forOrder の進捗を工程マスに並べ、発注単位で検索できることを確認する。
  *
  * 列は増やさない。開く・検索だけでは保存しない。
  */
@@ -29,7 +29,7 @@ class GreigeProductionProgressIndexTest extends TestCase
     use PreparesGreigeProductionStartOrders;
 
     /**
-     * S4-02-02 の表示側: 一覧は明細1行。工程マスの進捗は詳細と同じ。列は増えない。
+     * S4-02-02 の表示側: 一覧は発注1行。工程マスの進捗は発注全体。列は増えない。
      *
      * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
      */
@@ -45,14 +45,16 @@ class GreigeProductionProgressIndexTest extends TestCase
         $html = $this->get(route('purchases.index'))->assertOk()->getContent();
 
         $this->assertSame(11, $this->indexColumnCount($html));
-        $this->assertProgressCell($html, $skuA, '生産中', '一部入荷');
-        $this->assertProgressCell($html, $skuB, '発注済', '未入荷');
+        $this->assertSame(1, $this->indexRowCount($html, $skuA));
+        $this->assertSame($this->indexRowHtml($html, $skuA), $this->indexRowHtml($html, $skuB));
+        $this->assertProgressCell($html, $skuA, '一部生産中', '一部入荷');
+        $this->assertProgressCell($html, $skuB, '一部生産中', '一部入荷');
         $this->assertProgressCell($html, $skuC, '一部生産中', '未入荷');
         $this->assertSame($before, $this->persistenceSnapshot());
     }
 
     /**
-     * S4-02-03 の一覧側: 全量入荷した範囲だけ生産進捗を出さない。織編機投入済は出さない。
+     * S4-02-03 の一覧側: 発注全体が全量入荷のときだけ生産進捗を出さない。織編機投入済は出さない。
      *
      * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
      */
@@ -67,8 +69,8 @@ class GreigeProductionProgressIndexTest extends TestCase
 
         $html = $this->get(route('purchases.index'))->assertOk()->getContent();
 
-        $this->assertProgressCell($html, $skuA, '', '入荷済み');
-        $this->assertProgressCell($html, $skuB, '発注済', '未入荷');
+        $this->assertProgressCell($html, $skuA, '一部生産中', '一部入荷');
+        $this->assertProgressCell($html, $skuB, '一部生産中', '一部入荷');
         $this->assertProgressCell($html, $skuLegacy, '', '入荷済み');
         $this->assertStringNotContainsString('織編機投入済', $this->progressCellText($html, $skuLegacy));
         $this->assertSame($before, $this->persistenceSnapshot());
@@ -97,7 +99,7 @@ class GreigeProductionProgressIndexTest extends TestCase
     }
 
     /**
-     * S4-02-02 の検索側: 発注全体ではなく明細の進捗で残す。
+     * S4-02-02 の検索側: 明細ではなく発注全体の進捗で残す。
      *
      * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
      */
@@ -110,10 +112,10 @@ class GreigeProductionProgressIndexTest extends TestCase
         $skuC = (string) $orderC->lines[0]->greige?->sku;
         $before = $this->persistenceSnapshot();
 
-        $this->assertIndexSearchSkus(GreigeProductionProgress::PRODUCTION_IN_PROGRESS, [$skuA]);
-        $this->assertIndexSearchSkus(GreigeProductionProgress::RECEIVING_PARTIAL, [$skuA]);
-        $this->assertIndexSearchSkus(GreigeProductionProgress::RECEIVING_NONE, [$skuB, $skuC]);
-        $this->assertIndexSearchSkus(GreigeProductionProgress::PRODUCTION_PARTIAL, [$skuC]);
+        $this->assertIndexSearchHasSkus(GreigeProductionProgress::PRODUCTION_IN_PROGRESS, []);
+        $this->assertIndexSearchHasSkus(GreigeProductionProgress::RECEIVING_PARTIAL, [$skuA, $skuB]);
+        $this->assertIndexSearchHasSkus(GreigeProductionProgress::RECEIVING_NONE, [$skuC]);
+        $this->assertIndexSearchHasSkus(GreigeProductionProgress::PRODUCTION_PARTIAL, [$skuA, $skuB, $skuC]);
         $this->assertSame($before, $this->persistenceSnapshot());
     }
 
@@ -131,20 +133,19 @@ class GreigeProductionProgressIndexTest extends TestCase
         $skuLegacy = (string) $legacy->lines[0]->greige?->sku;
         $before = $this->persistenceSnapshot();
 
-        $received = $this->indexSearchSkus(GreigeProductionProgress::RECEIVING_DONE);
-        $this->assertContains($skuA, $received);
-        $this->assertContains($skuLegacy, $received);
-        $this->assertNotContains($skuB, $received);
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::RECEIVING_DONE, $skuA));
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::RECEIVING_DONE, $skuB));
+        $this->assertTrue($this->indexSearchContainsSku(GreigeProductionProgress::RECEIVING_DONE, $skuLegacy));
 
-        $inProgress = $this->indexSearchSkus(GreigeProductionProgress::PRODUCTION_IN_PROGRESS);
-        $this->assertNotContains($skuA, $inProgress);
-        $this->assertNotContains($skuB, $inProgress);
-        $this->assertNotContains($skuLegacy, $inProgress);
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_IN_PROGRESS, $skuA));
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_IN_PROGRESS, $skuB));
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_IN_PROGRESS, $skuLegacy));
 
-        $ordered = $this->indexSearchSkus(GreigeProductionProgress::PRODUCTION_ORDERED);
-        $this->assertNotContains($skuA, $ordered);
-        $this->assertContains($skuB, $ordered);
-        $this->assertNotContains($skuLegacy, $ordered);
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_ORDERED, $skuA));
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_ORDERED, $skuB));
+        $this->assertFalse($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_ORDERED, $skuLegacy));
+        $this->assertTrue($this->indexSearchContainsSku(GreigeProductionProgress::PRODUCTION_PARTIAL, $skuA));
+        $this->assertTrue($this->indexSearchContainsSku(GreigeProductionProgress::RECEIVING_PARTIAL, $skuB));
         $this->assertSame($before, $this->persistenceSnapshot());
     }
 
@@ -297,7 +298,51 @@ class GreigeProductionProgressIndexTest extends TestCase
      */
     private function assertIndexSearchSkus(string $status, array $expectedSkus): void
     {
-        $this->assertEqualsCanonicalizing($expectedSkus, $this->indexSearchSkus($status), $status);
+        $this->assertEqualsCanonicalizing($expectedSkus, $this->indexSearchLineSkus($status), $status);
+    }
+
+    /**
+     * 工程／進捗で検索した一覧に、指定品番が過不足なく残ることを確認する。
+     *
+     * @param  string  $status  検索で選んだ言葉
+     * @param  list<string>  $expectedSkus  残る品番。順不同。同じ発注の複数品番も含む
+     * @return void 合否は PHPUnit のアサーションで判定する
+     */
+    private function assertIndexSearchHasSkus(string $status, array $expectedSkus): void
+    {
+        $this->assertEqualsCanonicalizing($expectedSkus, $this->indexSearchLineSkus($status), $status);
+    }
+
+    /**
+     * 工程／進捗で検索した一覧に、指定品番の行があるかを返す。
+     *
+     * @param  string  $status  検索で選んだ言葉
+     * @param  string  $sku  残っていてほしい品番
+     * @return bool  残っているとき true
+     */
+    private function indexSearchContainsSku(string $status, string $sku): bool
+    {
+        return in_array($sku, $this->indexSearchLineSkus($status), true);
+    }
+
+    /**
+     * 工程／進捗で検索した一覧の品番を、行の data-sku からバラして返す。
+     *
+     * @param  string  $status  検索で選んだ言葉
+     * @return list<string>  カンマ区切りを分解した品番
+     */
+    private function indexSearchLineSkus(string $status): array
+    {
+        $skus = [];
+        foreach ($this->indexSearchSkus($status) as $dataSku) {
+            foreach (preg_split('/,\s*/', $dataSku) ?: [] as $part) {
+                if ($part !== '') {
+                    $skus[] = $part;
+                }
+            }
+        }
+
+        return $skus;
     }
 
     /**
@@ -386,7 +431,7 @@ class GreigeProductionProgressIndexTest extends TestCase
     private function progressCell(string $html, string $sku): ?DOMElement
     {
         $xpath = $this->htmlXPath($html);
-        $node = $xpath->query('//tr[@data-sku="'.$sku.'"]//*[contains(@class,"greige-index-progress")]')->item(0);
+        $node = $xpath->query($this->skuRowXPath($sku).'//*[contains(@class,"greige-index-progress")]')->item(0);
 
         return $node instanceof DOMElement ? $node : null;
     }
@@ -402,7 +447,7 @@ class GreigeProductionProgressIndexTest extends TestCase
     {
         $index = $this->stageColumnIndex($html);
         $xpath = $this->htmlXPath($html);
-        $row = $xpath->query('//tr[@data-sku="'.$sku.'"]')->item(0);
+        $row = $xpath->query($this->skuRowXPath($sku))->item(0);
         $this->assertInstanceOf(DOMElement::class, $row, '品番 '.$sku.' の行がない');
 
         $cells = [];
@@ -414,6 +459,47 @@ class GreigeProductionProgressIndexTest extends TestCase
         $this->assertArrayHasKey($index, $cells);
 
         return trim($cells[$index]->textContent);
+    }
+
+    /**
+     * 指定品番を含む一覧行の数を返す。
+     *
+     * @param  string  $html  発注一覧の HTML
+     * @param  string  $sku  行を見分ける品番
+     * @return int  一致した tr の数
+     */
+    private function indexRowCount(string $html, string $sku): int
+    {
+        $nodes = $this->htmlXPath($html)->query($this->skuRowXPath($sku));
+        $this->assertNotFalse($nodes);
+
+        return $nodes->length;
+    }
+
+    /**
+     * 指定品番を含む一覧行の HTML を返す。
+     *
+     * @param  string  $html  発注一覧の HTML
+     * @param  string  $sku  行を見分ける品番
+     * @return string  その行の HTML
+     */
+    private function indexRowHtml(string $html, string $sku): string
+    {
+        $row = $this->htmlXPath($html)->query($this->skuRowXPath($sku))->item(0);
+        $this->assertInstanceOf(DOMElement::class, $row, '品番 '.$sku.' の行がない');
+
+        return $row->ownerDocument?->saveHTML($row) ?? '';
+    }
+
+    /**
+     * カンマ区切りの data-sku から、指定品番の行を探す XPath を返す。
+     *
+     * @param  string  $sku  行を見分ける品番
+     * @return string  tr を指す XPath
+     */
+    private function skuRowXPath(string $sku): string
+    {
+        return '//tr[contains(concat(\', \', @data-sku, \', \'), concat(\', \', \''.$sku.'\', \', \'))]';
     }
 
     /**
