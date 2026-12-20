@@ -2,9 +2,12 @@
 
 namespace Tests\Feature\Receiving;
 
+use App\Models\Purchase\GreigeProductionStart;
+use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Receiving\ReceivingLine;
+use Illuminate\Support\Str;
 use App\Services\Receiving\ReceivingRegistrar;
 use App\Support\Inventory\GreigeInventory;
 use App\Support\Inventory\ProductStock;
@@ -80,6 +83,28 @@ class ReceivingTest extends TestCase
         $response->assertSee('2反 / 105.75m');
     }
 
+    /**
+     * 入荷一覧の発注番号リンクは、行に載っている発注 ID を使う。
+     *
+     * 全発注を番号で探し直さない。明細のない入荷でも一覧は開ける。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_receiving_index_links_purchase_code_using_row_po_id(): void
+    {
+        $po = PurchaseOrder::query()->where('code', 'PO-G-2606-002')->firstOrFail();
+
+        $response = $this->get(route('receivings.index'));
+
+        $response->assertOk();
+        $response->assertSee(route('purchases.show', $po->id), false);
+        $response->assertSee($po->code, false);
+        $this->assertStringNotContainsString(
+            'DemoData::purchaseOrders()',
+            (string) file_get_contents(resource_path('views/receivings/index.blade.php')),
+        );
+    }
+
     public function test_yarn_receiving_registers_movements_and_po_line(): void
     {
         $before = YarnInventory::effectiveStockKg(1);
@@ -106,6 +131,7 @@ class ReceivingTest extends TestCase
 
     public function test_greige_receiving_shows_in_inventory(): void
     {
+        $this->startAllLinesOfGreigePo(4);
         $before = GreigeInventory::totalMetersForSku('KB-A');
         $remaining = (int) floor(PurchaseOrder::remainingQtyFor(4));
         $qty = min(150, max(1, $remaining));
@@ -328,6 +354,7 @@ class ReceivingTest extends TestCase
 
     public function test_greige_receiving_via_multi_line_entries_shows_in_inventory(): void
     {
+        $this->startAllLinesOfGreigePo(4);
         $before = GreigeInventory::totalMetersForSku('KB-A');
         $poLineId = (int) PurchaseOrder::query()->with('lines')->find(4)?->lines->first()?->id;
         $this->assertGreaterThan(0, $poLineId);
@@ -355,5 +382,49 @@ class ReceivingTest extends TestCase
 
         $response->assertRedirect(route('receivings.index'));
         $this->assertSame($before + $qty, GreigeInventory::totalMetersForSku('KB-A'));
+    }
+
+    /**
+     * 窓口が失敗を同じ入荷画面の赤い枠に出す。本体の例外も、同じ session('error') に載せる。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_store_shows_error_in_create_screen_alert(): void
+    {
+        $response = $this->followingRedirects()
+            ->from(route('receivings.create', ['type' => PurchaseOrderType::GREIGE]))
+            ->post(route('receivings.store'), [
+                'type' => PurchaseOrderType::GREIGE,
+                'po_id' => 4,
+                'date' => '2026-06-26',
+            ]);
+
+        $response->assertOk();
+        $response->assertSee('入荷する明細行を1行以上選択し、数量を正しく入力してください。', false);
+        $response->assertSee('alert-danger', false);
+    }
+
+    /**
+     * 種データの生機発注の全明細に、発注反数ぶんの開始実績を付ける。
+     *
+     * 入荷の本体は開始実績が無い明細を受けない。既存の在庫確認が登録できるための準備である。
+     *
+     * @param  int  $poId  生機発注の内部 ID
+     * @return void  開始登録と明細実績を足すだけ
+     */
+    private function startAllLinesOfGreigePo(int $poId): void
+    {
+        $order = PurchaseOrder::query()->with('lines')->findOrFail($poId);
+        $start = GreigeProductionStart::query()->create([
+            'request_id' => (string) Str::uuid(),
+            'purchase_order_id' => $order->id,
+        ]);
+        foreach ($order->lines as $line) {
+            GreigeProductionStartLine::query()->create([
+                'greige_production_start_id' => $start->id,
+                'purchase_order_line_id' => $line->id,
+                'qty_tan' => $line->qty_tan,
+            ]);
+        }
     }
 }

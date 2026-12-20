@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Support\Core\DemoData;
+use App\Support\Purchase\PurchaseOrderDisplay;
 use App\Support\Purchase\PurchaseOrderStages;
 use App\Support\Purchase\PurchaseOrderType;
 use Database\Seeders\MasterCatalogSeeder;
@@ -78,5 +79,17 @@ class PurchaseOrderDisplayTest extends TestCase
         $po = DemoData::purchaseOrders()->firstWhere('code', 'PO-G-2606-001');
         $this->assertNotNull($po);
         $this->assertSame(PurchaseOrderStages::GREIGE_ORDERED, $po->stage);
+    }
+
+    /**
+     * 生機は開始の前でも後でも、編集で工程を手で選べない。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_greige_is_never_manual_stage_editable(): void
+    {
+        $po = DemoData::purchaseOrders()->firstWhere('type', PurchaseOrderType::GREIGE);
+        $this->assertNotNull($po);
+        $this->assertFalse(PurchaseOrderDisplay::manualStageEditable($po));
     }
 }

@@ -23,16 +23,12 @@
         </div>
     @endif
 
-    @php
-        $orderCount = $purchases->pluck('id')->unique()->count();
-    @endphp
-
     <div class="card">
         <div class="card__head">
-            <h2 class="card__title">発注一覧（{{ $purchases->count() }} 行 / {{ $orderCount }} 件）</h2>
+            <h2 class="card__title">発注一覧（{{ $purchases->count() }} 件）</h2>
             <div class="legend" style="display:flex;gap:12px;flex-wrap:wrap;font-size:12px;">
                 @foreach (\App\Support\Purchase\PurchaseOrderType::all() as $t)
-                    <span>{{ \App\Support\Purchase\PurchaseOrderType::label($t) }} {{ $purchases->where('type', $t)->pluck('id')->unique()->count() }}</span>
+                    <span>{{ \App\Support\Purchase\PurchaseOrderType::label($t) }} {{ $purchases->where('type', $t)->count() }}</span>
                 @endforeach
             </div>
         </div>
@@ -44,7 +40,7 @@
                 'sku' => ['label' => '品番'],
                 'due' => ['label' => '納期'],
                 'status' => [
-                    'label' => '工程',
+                    'label' => '工程／進捗',
                     'options' => $statusOptions,
                 ],
             ],
@@ -69,31 +65,43 @@
                     </thead>
                     <tbody>
                         @foreach ($purchases as $po)
-                            <tr>
+                            <tr data-sku="{{ $po->sku }}">
                                 <td>
                                     <span class="badge badge-indigo badge--plain">{{ $po->type_label }}</span>
                                     <div class="code-cell" style="margin-top:4px;font-size:12px;">
                                         <a href="{{ route('purchases.show', $po->id) }}" class="link-strong">{{ $po->code }}</a>
                                     </div>
                                 </td>
-                                <td class="code-cell t-strong">{{ $po->sku }}</td>
+                                <td class="code-cell t-strong">
+                                    @forelse ($po->skus ?? [] as $lineSku)
+                                        <div style="white-space:nowrap;">{{ $lineSku }}</div>
+                                    @empty
+                                        —
+                                    @endforelse
+                                </td>
                                 <td class="num mono">@include('partials.purchase.purchase-qty', ['purchase' => $po])</td>
                                 <td>{{ $po->supplier }}</td>
                                 <td>{{ $po->ship_to }}</td>
                                 <td class="mono">{{ $po->eta }}</td>
+                                @include('partials.purchase.purchase-arrival-inline-form', [
+                                    'purchase' => $po,
+                                    'search' => $search,
+                                ])
+                                {{-- 生機は決まり役 forOrder の進捗を同じマスに並べる。列は増やさない。ここで計算しない --}}
                                 <td>
-                                    @include('partials.purchase.purchase-arrival-date-inline-form', [
-                                        'purchase' => $po,
-                                        'search' => $search,
-                                    ])
+                                    @if (($po->type ?? '') === \App\Support\Purchase\PurchaseOrderType::GREIGE)
+                                        <div class="greige-index-progress" style="display:flex;gap:6px;flex-wrap:wrap;">
+                                            @if (($po->production_progress ?? '') !== '')
+                                                <span class="badge badge-indigo badge--plain">{{ $po->production_progress }}</span>
+                                            @endif
+                                            @if (($po->receiving_progress ?? '') !== '')
+                                                <span class="badge badge-indigo badge--plain">{{ $po->receiving_progress }}</span>
+                                            @endif
+                                        </div>
+                                    @else
+                                        <span class="badge badge-indigo badge--plain">{{ $po->line_stage ?? $po->stage }}</span>
+                                    @endif
                                 </td>
-                                <td>
-                                    @include('partials.purchase.purchase-arrival-memo-inline-form', [
-                                        'purchase' => $po,
-                                        'search' => $search,
-                                    ])
-                                </td>
-                                <td><span class="badge badge-indigo badge--plain">{{ $po->line_stage ?? $po->stage }}</span></td>
                                 <td>
                                     @if ($po->material_shortage)
                                         <span class="badge badge-rose">不足</span>

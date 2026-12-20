@@ -4,6 +4,7 @@ namespace App\Services\Fabric;
 
 use App\Models\Inventory\GreigeRoll as GreigeRollModel;
 use App\Models\Inventory\ProductRoll as ProductRollModel;
+use App\Models\Purchase\PurchaseOrder;
 use App\Support\Core\DemoData;
 use App\Support\Inventory\GreigeRoll;
 use App\Support\Master\MasterCatalog;
@@ -43,8 +44,7 @@ class TanRollRecorder
         $greige = MasterCatalog::findGreige($greigeSku);
         $nominal = (int) ($greige?->meters_per_tan ?? QtyHelper::METERS_PER_TAN_GREIGE);
         $measuredAt ??= date('Y-m-d');
-        $po = DemoData::purchaseOrders()->firstWhere('id', $poId);
-        $poCode = $po?->code ?? 'PO-'.$poId;
+        $poCode = self::purchaseOrderCode($poId);
         $prefix = $greigeSku.'-'.$poCode.'-';
         $seq = self::nextGreigeRollSeq($poId, $greige?->id, $prefix);
         $created = [];
@@ -206,8 +206,7 @@ class TanRollRecorder
 
         $productNominal = (int) ($product->meters_per_tan ?? QtyHelper::METERS_PER_TAN_PRODUCT);
         $measuredAt ??= date('Y-m-d');
-        $po = DemoData::purchaseOrders()->firstWhere('id', $poId);
-        $poCode = $po?->code ?? 'PO-'.$poId;
+        $poCode = self::purchaseOrderCode($poId);
         $prefix = $product->sku.'-'.$poCode.'-';
         $seq = self::nextProductRollSeq($poId, $productId, $prefix);
         $created = [];
@@ -424,6 +423,21 @@ class TanRollRecorder
         $ratio = $productNominal / $greigeNominal;
 
         return round($weavingMeters * $ratio, 2);
+    }
+
+    /**
+     * 発注コードを1件だけ読んで返す。無ければ PO-{id}。
+     *
+     * 反コードの接頭辞に使う。全発注の表示リストは読まない。
+     *
+     * @param  int  $poId  purchase_orders.id。code 列の検索に使う
+     * @return string  発注コード。該当が無いときは PO-{id}
+     */
+    private static function purchaseOrderCode(int $poId): string
+    {
+        $code = PurchaseOrder::query()->whereKey($poId)->value('code');
+
+        return is_string($code) && $code !== '' ? $code : 'PO-'.$poId;
     }
 
     /**

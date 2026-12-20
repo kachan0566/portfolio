@@ -4,11 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
+use App\Http\Requests\StoreReceivingRequest;
 use App\Services\Fabric\TanRollRecorder;
 use App\Services\Receiving\ReceivingRegistrar;
 use App\Support\Core\DemoData;
 use App\Support\Qty\FabricQuantity;
 use App\Support\Master\ListSearch;
+use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Qty\QtyHelper;
@@ -43,7 +45,12 @@ class ReceivingController extends Controller
     }
 
     /**
-     * 種別ごとの未入荷残がある発注から入荷登録フォームを表示する。
+     * 種別ごとの入荷待ち発注から入荷登録フォームを表示する。
+     *
+     * 処理の流れ:
+     * 1. 種別が糸／製品なら、今どおり残数がある発注だけ出す
+     * 2. 生機なら決まり役 forOrder の入荷可能が 0 より大きい発注だけ出す。発注残は使わない
+     * 3. 明細 JSON を渡し、画面を返す。GET では発注を止めず、表にも書かない
      *
      * @param  Request  $request  type クエリ（糸／生機／製品）
      * @return View  receivings.create
@@ -58,10 +65,21 @@ class ReceivingController extends Controller
         $pending = DemoData::purchaseOrders()
             ->filter(fn ($po) => ($po->type ?? '') === $type)
             ->filter(fn ($po) => PurchaseOrderStatus::isActive($po->status ?? ''))
-            ->filter(fn ($po) => $type === PurchaseOrderType::YARN
-                ? PurchaseOrder::remainingQtyFor((int) $po->id, $po) > 0
-                : (float) ($po->remaining_tan ?? 0) > 0)
+            ->filter(function ($po) use ($type) {
+                if ($type === PurchaseOrderType::YARN) {
+                    return PurchaseOrder::remainingQtyFor((int) $po->id, $po) > 0;
+                }
+                if ($type === PurchaseOrderType::GREIGE) {
+                    return true;
+                }
+
+                return (float) ($po->remaining_tan ?? 0) > 0;
+            })
             ->values();
+
+        if ($type === PurchaseOrderType::GREIGE) {
+            $pending = $this->greigePendingWithReceivable($pending);
+        }
 
         $poLinesJson = $this->pendingPoLinesJson($type, $pending);
 
@@ -75,16 +93,22 @@ class ReceivingController extends Controller
     /**
      * 入荷入力を正規化し、ReceivingRegistrar で登録する。
      *
-     * @param  Request  $request  po_id・日付・明細 entries（または旧形式）
-     * @return RedirectResponse  receivings.index または create（エラー時）
+     * 処理の流れ:
+     * 1. FormRequest が許可外を拒否したあと、発注を ID で1件読む。全件は読まない。無ければ同じ入荷画面へ戻す
+     * 2. 明細を今どおりそろえる。0 件なら同じ入荷画面へ戻す。追加入荷可能は見ない。複数明細もこの発注の entries として渡す
+     * 3. 本体 register を呼ぶ。成功なら入荷一覧へ、message を載せる
+     * 4. 本体が InvalidArgumentException を投げたら、同じ入荷画面の赤い枠にその文言を出す。A／B／D にはしない
+     *
+     * @param  StoreReceivingRequest  $request  許可済みの POST。po_id・日付・明細 entries（または旧形式）
+     * @return RedirectResponse  成功は receivings.index。失敗は create
      */
-    public function store(Request $request): RedirectResponse
+    public function store(StoreReceivingRequest $request): RedirectResponse
     {
         $poId = (int) $request->input('po_id');
         $date = (string) $request->input('date', date('Y-m-d'));
 
-        $po = DemoData::purchaseOrders()->firstWhere('id', $poId);
-        if (! $po) {
+        $po = PurchaseOrder::query()->find($poId);
+        if ($po === null) {
             return redirect()->route('receivings.create', ['type' => $request->input('type')])
                 ->with('error', '発注が見つかりません。');
         }
@@ -97,7 +121,12 @@ class ReceivingController extends Controller
                 ->with('error', '入荷する明細行を1行以上選択し、数量を正しく入力してください。');
         }
 
-        $result = ReceivingRegistrar::register($poId, $date, $poType, $entries);
+        try {
+            $result = ReceivingRegistrar::register($poId, $date, $poType, $entries);
+        } catch (\InvalidArgumentException $e) {
+            return redirect()->route('receivings.create', ['type' => $poType])
+                ->with('error', $e->getMessage());
+        }
 
         return redirect()->route('receivings.index')->with('success', $result['message']);
     }
@@ -344,7 +373,44 @@ class ReceivingController extends Controller
     }
 
     /**
+     * 生機の待ち一覧を、決まり役 forOrder の入荷可能が正の発注だけにする。
+     *
+     * 処理の流れ:
+     * 1. 待ち候補の発注を表から読む（GET では止めない）
+     * 2. forOrder の in_progress_qty_tan を receivable_qty_tan として付ける
+     * 3. 0 より大きい発注だけ残す。足し算は決まり役に任せ、ここではしない
+     *
+     * @param  Collection<int, object>  $pending  種別と状態で絞った生機の表示用発注
+     * @return Collection<int, object>  入荷可能が正の発注。receivable_qty_tan 付き
+     */
+    private function greigePendingWithReceivable(Collection $pending): Collection
+    {
+        $models = PurchaseOrder::query()
+            ->with('lines')
+            ->whereIn('id', $pending->pluck('id')->all())
+            ->get()
+            ->keyBy('id');
+
+        return $pending
+            ->filter(function ($po) use ($models) {
+                $model = $models->get((int) $po->id);
+                if ($model === null) {
+                    return false;
+                }
+
+                $receivableQtyTan = GreigeProductionProgress::forOrder($model)['in_progress_qty_tan'];
+                $po->receivable_qty_tan = $receivableQtyTan;
+
+                return $receivableQtyTan > 0;
+            })
+            ->values();
+    }
+
+    /**
      * 入荷候補発注ごとの残明細メタを JSON 文字列で返す。
+     *
+     * 生機は決まり役 forLine の入荷可能を remaining_tan に載せる。0 反の行も残し、画面で選べなくする。
+     * 糸・製品は今どおり残数が正の行だけ出す。
      *
      * @param  string  $type  発注種別
      * @param  Collection<int, object>  $pending  未入荷残のある発注行
@@ -361,12 +427,30 @@ class ReceivingController extends Controller
                 continue;
             }
 
+            $isGreige = $type === PurchaseOrderType::GREIGE;
             $lines = $model->lines
                 ->sortBy('line_no')
-                ->map(fn ($line) => $line->toReceivingMeta())
-                ->filter(fn ($meta) => $type === PurchaseOrderType::YARN
-                    ? ($meta['remaining'] ?? 0) > 0
-                    : ($meta['remaining_tan'] ?? 0) > 0)
+                ->map(function ($line) use ($isGreige) {
+                    $meta = $line->toReceivingMeta();
+                    if (! $isGreige) {
+                        return $meta;
+                    }
+
+                    $inProgressQtyTan = GreigeProductionProgress::forLine($line)['in_progress_qty_tan'];
+                    $meta['remaining_tan'] = $inProgressQtyTan;
+                    $meta['selectable'] = $inProgressQtyTan > 0;
+
+                    return $meta;
+                })
+                ->filter(function ($meta) use ($type, $isGreige) {
+                    if ($isGreige) {
+                        return true;
+                    }
+
+                    return $type === PurchaseOrderType::YARN
+                        ? ($meta['remaining'] ?? 0) > 0
+                        : ($meta['remaining_tan'] ?? 0) > 0;
+                })
                 ->values()
                 ->all();
 

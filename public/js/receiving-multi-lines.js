@@ -115,29 +115,43 @@
 
     function buildFabricEntry(index, line, type) {
         const remainingTan = parseTan(line.remaining_tan);
-        const remLabel = formatQuantity(remainingTan) + '反 / '
-            + formatQuantity(line.remaining_planned_meters) + 'm（予定）';
+        const isGreige = type === 'greige';
+        const selectable = !isGreige || remainingTan > 0;
+        const remLabel = isGreige
+            ? formatQuantity(remainingTan) + '反'
+            : formatQuantity(remainingTan) + '反 / '
+                + formatQuantity(line.remaining_planned_meters) + 'm（予定）';
+        const qtyCaption = isGreige ? '入荷可能 ' : '残 ';
         const perTan = line.meters_per_tan || 50;
+        const checkbox = selectable
+            ? '<input type="checkbox" name="entries[' + index + '][selected]" value="1" checked>'
+            : '<input type="checkbox" disabled>';
+        const qtyFields = selectable
+            ? (
+                '<div class="form-row">' +
+                '<div class="field">' +
+                '<label class="label">入荷反数</label>' +
+                '<input class="input mono" type="number" name="entries[' + index + '][qty_tan]" data-entry-tan min="0.25" max="' + remainingTan + '" step="0.25" value="0.25">' +
+                '</div>' +
+                '<div class="field">' +
+                '<label class="label">入荷m数（参考）</label>' +
+                '<input class="input mono" type="number" name="entries[' + index + '][qty_meters]" data-entry-meters min="1" step="1" readonly>' +
+                '</div></div>' +
+                '<div class="table-wrap" style="margin-top:8px;">' +
+                '<table class="data"><thead><tr><th>#</th><th>反数</th><th class="num">実測m</th></tr></thead>' +
+                '<tbody data-entry-rolls-body></tbody></table></div>' +
+                '<p class="field-hint" style="margin:8px 0 0;">合計: <span data-entry-tan-sum class="mono">0.00</span>反 / 実測 <span data-entry-m-sum class="mono">—</span>m</p>'
+            )
+            : '<p class="t-muted" style="margin:0;">今回入荷 —</p>';
+
         return (
-            '<div class="receiving-entry" data-receiving-entry data-entry-index="' + index + '" data-meters-per-tan="' + perTan + '" style="padding:12px;border-top:1px solid var(--border-subtle,#e2e8f0);">' +
+            '<div class="receiving-entry" data-receiving-entry data-entry-index="' + index + '" data-meters-per-tan="' + perTan + '" data-selectable="' + (selectable ? '1' : '0') + '" style="padding:12px;border-top:1px solid var(--border-subtle,#e2e8f0);">' +
             '<label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">' +
-            '<input type="checkbox" name="entries[' + index + '][selected]" value="1" checked>' +
-            '<span><strong class="code-cell">' + line.sku + '</strong>（行' + line.line_no + '）残 ' + remLabel + '</span>' +
+            checkbox +
+            '<span><strong class="code-cell">' + line.sku + '</strong>（行' + line.line_no + '）' + qtyCaption + remLabel + '</span>' +
             '</label>' +
             '<input type="hidden" name="entries[' + index + '][po_line_id]" value="' + line.id + '">' +
-            '<div class="form-row">' +
-            '<div class="field">' +
-            '<label class="label">入荷反数</label>' +
-            '<input class="input mono" type="number" name="entries[' + index + '][qty_tan]" data-entry-tan min="0.25" max="' + remainingTan + '" step="0.25" value="0.25">' +
-            '</div>' +
-            '<div class="field">' +
-            '<label class="label">入荷m数（参考）</label>' +
-            '<input class="input mono" type="number" name="entries[' + index + '][qty_meters]" data-entry-meters min="1" step="1" readonly>' +
-            '</div></div>' +
-            '<div class="table-wrap" style="margin-top:8px;">' +
-            '<table class="data"><thead><tr><th>#</th><th>反数</th><th class="num">実測m</th></tr></thead>' +
-            '<tbody data-entry-rolls-body></tbody></table></div>' +
-            '<p class="field-hint" style="margin:8px 0 0;">合計: <span data-entry-tan-sum class="mono">0.00</span>反 / 実測 <span data-entry-m-sum class="mono">—</span>m</p>' +
+            qtyFields +
             '</div>'
         );
     }

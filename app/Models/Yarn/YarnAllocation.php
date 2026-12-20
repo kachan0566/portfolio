@@ -7,6 +7,7 @@ use App\Models\Master\Material;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use InvalidArgumentException;
 
 /**
  * 生機発注ごとに、どの糸を何 kg 引当したかを表 yarn_allocations に保存するモデル。
@@ -85,6 +86,52 @@ class YarnAllocation extends Model
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
+        }
+    }
+
+    /**
+     * 生機の生産開始で使う糸の引当を、渡した必要kgだけ減らす。
+     *
+     * 処理の流れ:
+     * 1. 配列の各糸について、この発注×この糸の引当行を1件読む（行は止めない）
+     * 2. 行が無ければ InvalidArgumentException。既存行は変えない
+     * 3. 残kg = 行の qty_kg − 必要kg（どちらも小数第3位）
+     * 4. 残が0未満なら InvalidArgumentException。行は変えない
+     * 5. 残が0ならその行を消す。残が正なら qty_kg を残にする
+     *
+     * 他の糸・他の発注は見ない。replaceForGreigePo は呼ばない。
+     *
+     * @param  int  $purchaseOrderId  生機発注の内部 ID（purchase_orders.id）
+     * @param  array<int, float>  $requiredKgByMaterialId  糸ID（materials.id）=> 正の必要kg（合算・小数第3位済み）
+     * @return void  戻り値はない（該当行の更新または削除のみ）
+     *
+     * @throws InvalidArgumentException  行が無い、または残kgが必要量より少ないとき
+     */
+    public static function decreaseForProductionStart(int $purchaseOrderId, array $requiredKgByMaterialId): void
+    {
+        foreach ($requiredKgByMaterialId as $materialId => $requiredKg) {
+            $allocation = self::query()
+                ->where('purchase_order_id', $purchaseOrderId)
+                ->where('material_id', (int) $materialId)
+                ->first();
+
+            if ($allocation === null) {
+                throw new InvalidArgumentException();
+            }
+
+            $remainingKg = round((float) $allocation->qty_kg, 3) - round((float) $requiredKg, 3);
+
+            if ($remainingKg < 0) {
+                throw new InvalidArgumentException();
+            }
+
+            if ($remainingKg == 0) {
+                $allocation->delete();
+                continue;
+            }
+
+            $allocation->qty_kg = $remainingKg;
+            $allocation->save();
         }
     }
 

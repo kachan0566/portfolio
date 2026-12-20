@@ -6,6 +6,7 @@ use App\Models\Order\Order;
 use App\Models\Master\Supplier;
 use App\Models\Master\ShipTo;
 use App\Support\Core\DemoData;
+use App\Support\Purchase\GreigeProductionProgress;
 use App\Support\Purchase\PurchaseOrderDisplay;
 use App\Support\Purchase\PurchaseOrderLineDisplay;
 use App\Support\Purchase\PurchaseOrderStages;
@@ -207,6 +208,16 @@ class PurchaseOrder extends Model
         return $po?->toDisplayObject();
     }
 
+    /**
+     * 発注1件を画面用の1行にする。品番は明細をまとめ、生機の進捗は発注全体の決まり役を載せる。
+     *
+     * 処理の流れ:
+     * 1. 依頼先・納期など、発注ヘッダの共通項目を載せる
+     * 2. 種別ごとに明細の品番配列・数量合計を載せる。sku は検索用の文字、skus は一覧の縦並び用
+     * 3. 生機だけ forOrder の進捗名を載せる。工程ラベルは発注全体の PurchaseOrderDisplay
+     *
+     * @return object  発注1件分の表示行。skus は list<string>
+     */
     public function toDisplayObject(): object
     {
         $type = $this->type;
@@ -249,8 +260,10 @@ class PurchaseOrder extends Model
 
         if ($type === PurchaseOrderType::YARN) {
             $material = $detail?->material;
+            $skus = $this->lineSkuList(fn ($line) => $line->material?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['material_id'] = $detail?->material_id;
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->material?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['product'] = $material?->name ?? '—';
             $row['unit'] = 'kg';
             $row['qty_kg'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_kg ?? 0));
@@ -260,13 +273,18 @@ class PurchaseOrder extends Model
         } elseif ($type === PurchaseOrderType::GREIGE) {
             $greige = $detail?->greige;
             $sku = $greige?->sku ?? '—';
+            $skus = $this->lineSkuList(fn ($line) => $line->greige?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['greige_sku'] = $sku;
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->greige?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['product'] = $greige?->name ?? '—';
             $row['unit'] = '反';
-            $row['qty_meters'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->qty_meters ?? 0)), 2);
-            $row['qty'] = $row['qty_meters'];
             $row['qty_tan'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_tan ?? 0));
+            $row['qty_meters'] = round(
+                (float) $this->lines->sum(fn ($line) => $this->greigeOrderedMetersForLine($line)),
+                2
+            );
+            $row['qty'] = $row['qty_meters'];
             $row['meters_per_tan'] = (int) ($detail?->meters_per_tan ?? DemoData::METERS_PER_TAN_GREIGE);
             $row['received'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->received_qty_m ?? 0)), 2);
             $row['yarn_requirements'] = DemoData::greigeYarnRequirements($sku, $row['qty_meters']);
@@ -274,12 +292,17 @@ class PurchaseOrder extends Model
                 ?: PurchaseOrderStages::normalizeGreigeManualStage($detail?->stage);
             $row['finish_date'] = $detail?->finish_date?->toDateString()
                 ?? $this->due_date?->toDateString();
+            $qty = GreigeProductionProgress::forOrder($this);
+            $row['production_progress'] = $qty['production_progress'];
+            $row['receiving_progress'] = $qty['receiving_progress'];
         } else {
             $product = $detail?->product;
             $productId = (int) ($detail?->product_id ?? 0);
+            $skus = $this->lineSkuList(fn ($line) => $line->product?->sku ?? '—');
+            $row['skus'] = $skus;
             $row['product_id'] = $productId;
             $row['product'] = $product?->sku ?? '—';
-            $row['sku'] = $this->summarizeLineSkus(fn ($line) => $line->product?->sku ?? '—');
+            $row['sku'] = $this->summarizeSkus($skus);
             $row['unit'] = $product?->unit ?? '反';
             $row['qty_meters'] = round((float) $this->lines->sum(fn ($line) => (float) ($line->qty_meters ?? 0)), 2);
             $row['qty_tan'] = (float) $this->lines->sum(fn ($line) => (float) ($line->qty_tan ?? 0));
@@ -336,6 +359,17 @@ class PurchaseOrder extends Model
             ->all();
     }
 
+    /**
+     * 発注一覧の1行（明細単位）を組み立てる。
+     *
+     * 処理の流れ:
+     * 1. 発注ヘッダの表示行を土台にし、この明細の品番・数量を上書きする
+     * 2. 工程ラベル（stage / line_stage）は今どおり PurchaseOrderLineDisplay。他画面用に残す
+     * 3. 生機だけ、決まり役 forLine の進捗名を載せる。stage は置き換えない。足し算はしない
+     *
+     * @param  PurchaseOrderLine  $line  この行にする発注明細
+     * @return object  一覧1行。生機は production_progress と receiving_progress を持つ
+     */
     public function lineToDisplayObject(PurchaseOrderLine $line): object
     {
         $header = $this->toDisplayObject();
@@ -363,9 +397,9 @@ class PurchaseOrder extends Model
             $row['sku'] = $line->skuLabel();
             $row['product'] = $line->greige?->name ?? '—';
             $row['unit'] = '反';
-            $row['qty_meters'] = (float) ($line->qty_meters ?? 0);
-            $row['qty'] = $row['qty_meters'];
             $row['qty_tan'] = (float) ($line->qty_tan ?? 0);
+            $row['qty_meters'] = $this->greigeOrderedMetersForLine($line);
+            $row['qty'] = $row['qty_meters'];
             $row['meters_per_tan'] = $line->metersPerTanValue();
             $row['remaining_tan'] = $line->remainingTan();
             $row['remaining_planned_meters'] = $line->remainingPlannedMeters();
@@ -402,6 +436,12 @@ class PurchaseOrder extends Model
         $row['line_stage'] = $lineStage;
         $row['progress'] = PurchaseOrderLineDisplay::progressPercent($this, $line);
 
+        if ($type === PurchaseOrderType::GREIGE) {
+            $qty = GreigeProductionProgress::forLine($line);
+            $row['production_progress'] = $qty['production_progress'];
+            $row['receiving_progress'] = $qty['receiving_progress'];
+        }
+
         return (object) $row;
     }
 
@@ -416,25 +456,66 @@ class PurchaseOrder extends Model
     }
 
     /**
-     * @param  callable(PurchaseOrderLine): string  $skuResolver
+     * 生機明細1行の発注mを返す。保存メートルが0なら、その明細の反数 × m/反で補う。
+     *
+     * 処理の流れ:
+     * 1. 明細の qty_meters が 0 より大きければ、その値を小数第2位で返す
+     * 2. 0 以下で qty_tan があるときは、その明細の meters_per_tan（無ければ生機の標準）で換算する
+     * 3. 反数も無ければ 0.0 を返す。先頭品番の m/反では換算しない
+     *
+     * @param  PurchaseOrderLine  $line  生機の発注明細。qty_meters・qty_tan・meters_per_tan を読む
+     * @return float  表示用の発注m。換算できないときは 0.0
      */
-    private function summarizeLineSkus(callable $skuResolver): string
+    private function greigeOrderedMetersForLine(PurchaseOrderLine $line): float
     {
-        $skus = $this->lines
+        $meters = (float) ($line->qty_meters ?? 0);
+        if ($meters > 0) {
+            return round($meters, 2);
+        }
+
+        $qtyTan = (float) ($line->qty_tan ?? 0);
+        if ($qtyTan <= 0) {
+            return 0.0;
+        }
+
+        $perTan = (int) ($line->meters_per_tan ?? DemoData::METERS_PER_TAN_GREIGE);
+
+        return round($qtyTan * $perTan, 2);
+    }
+
+    /**
+     * 明細から品番を集め、空と「—」を除いて重複なしで返す。
+     *
+     * @param  callable(PurchaseOrderLine): string  $skuResolver  明細1行から品番を取る
+     * @return list<string>  行番号順。無いときは空
+     */
+    private function lineSkuList(callable $skuResolver): array
+    {
+        return $this->lines
             ->map($skuResolver)
             ->filter(fn ($sku) => $sku !== '' && $sku !== '—')
             ->unique()
-            ->values();
+            ->values()
+            ->all();
+    }
 
-        if ($skus->isEmpty()) {
+    /**
+     * 品番配列を検索・data-sku 用の1本の文字にする。
+     *
+     * @param  list<string>  $skus  lineSkuList の結果
+     * @return string  1件ならその品番。複数はカンマ区切り。無ければ —
+     */
+    private function summarizeSkus(array $skus): string
+    {
+        if ($skus === []) {
             return '—';
         }
 
-        if ($skus->count() === 1) {
-            return (string) $skus->first();
+        if (count($skus) === 1) {
+            return (string) $skus[0];
         }
 
-        return $skus->implode(', ');
+        return implode(', ', $skus);
     }
 
     /** 受注画面の「発注紐づけ」用。製品発注のみ product_id を返す */

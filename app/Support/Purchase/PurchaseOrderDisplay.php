@@ -77,7 +77,13 @@ class PurchaseOrderDisplay
         return PurchaseOrderStages::progressPercent($type, self::resolveBaseStage($po));
     }
 
-    /** @return array<string, string> */
+    /**
+     * 在庫一覧・仕入先詳細など、今の工程ラベル用の検索候補を返す。
+     *
+     * 発注一覧は purchaseIndexFilterOptions を使う。生機の進捗名はここには載せない。
+     *
+     * @return array<string, string>  選択肢の値 => 表示名
+     */
     public static function filterOptions(): array
     {
         $options = [
@@ -97,20 +103,59 @@ class PurchaseOrderDisplay
         return $options;
     }
 
+    /**
+     * 発注一覧の工程／進捗検索の候補を返す。
+     *
+     * 下書き・キャンセルと、生機の6つの進捗名を先に置く。織編機投入済は入れない。
+     * 糸・製品は今の工程名（一部入荷の接尾辞つきを含む）。入荷完了は糸・製品の全量入荷用に残す。
+     *
+     * @return array<string, string>  選択肢の値 => 表示名
+     */
+    public static function purchaseIndexFilterOptions(): array
+    {
+        $options = [
+            PurchaseOrderStages::LABEL_DRAFT => PurchaseOrderStages::LABEL_DRAFT,
+            PurchaseOrderStages::LABEL_CANCELLED => PurchaseOrderStages::LABEL_CANCELLED,
+            GreigeProductionProgress::PRODUCTION_ORDERED => GreigeProductionProgress::PRODUCTION_ORDERED,
+            GreigeProductionProgress::PRODUCTION_PARTIAL => GreigeProductionProgress::PRODUCTION_PARTIAL,
+            GreigeProductionProgress::PRODUCTION_IN_PROGRESS => GreigeProductionProgress::PRODUCTION_IN_PROGRESS,
+            GreigeProductionProgress::RECEIVING_NONE => GreigeProductionProgress::RECEIVING_NONE,
+            GreigeProductionProgress::RECEIVING_PARTIAL => GreigeProductionProgress::RECEIVING_PARTIAL,
+            GreigeProductionProgress::RECEIVING_DONE => GreigeProductionProgress::RECEIVING_DONE,
+            PurchaseOrderStages::LABEL_RECEIVED => PurchaseOrderStages::LABEL_RECEIVED,
+        ];
+
+        foreach ([PurchaseOrderType::YARN, PurchaseOrderType::PRODUCT] as $type) {
+            foreach (PurchaseOrderStages::labelsFor($type) as $label) {
+                $options[$label] = $label;
+                $partial = $label.PurchaseOrderStages::PARTIAL_SUFFIX;
+                $options[$partial] = $partial;
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * 編集画面で生産工程を手で選んでよいか。
+     *
+     * 生機は開始の前でも後でも false（工程は編集から出さない）。
+     * 製品は入荷前なら true。糸は工程を手で置かないので false。
+     *
+     * @param  object  $po  発注の表示行。type と入荷数量の判定に使う
+     * @return bool  工程セレクトを出してよいとき true
+     */
     public static function manualStageEditable(object $po): bool
     {
         $type = (string) ($po->type ?? '');
-        if (! in_array($type, [PurchaseOrderType::GREIGE, PurchaseOrderType::PRODUCT], true)) {
+        if ($type === PurchaseOrderType::GREIGE) {
+            return false;
+        }
+        if ($type !== PurchaseOrderType::PRODUCT) {
             return false;
         }
 
         if (self::isPartial($po) || (string) ($po->status ?? '') === PurchaseOrderStatus::RECEIVED) {
-            return $type === PurchaseOrderType::PRODUCT
-                ? PurchaseOrder::receivedQtyFor((int) $po->id, $po) <= 0
-                : false;
-        }
-
-        if ($type === PurchaseOrderType::GREIGE) {
             return PurchaseOrder::receivedQtyFor((int) $po->id, $po) <= 0;
         }
 

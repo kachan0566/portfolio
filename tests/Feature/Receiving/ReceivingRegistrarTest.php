@@ -4,6 +4,8 @@ namespace Tests\Feature\Receiving;
 
 use App\Models\Inventory\GreigeRoll;
 use App\Models\Inventory\ProductRoll;
+use App\Models\Purchase\GreigeProductionStart;
+use App\Models\Purchase\GreigeProductionStartLine;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Receiving\Receiving;
 use App\Models\Receiving\ReceivingLine;
@@ -14,6 +16,7 @@ use App\Support\Inventory\ProductStock;
 use App\Models\Purchase\PurchaseOrder;
 use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Qty\QtyHelper;
+use Illuminate\Support\Str;
 use Database\Seeders\MasterCatalogSeeder;
 use Database\Seeders\MasterFoundationSeeder;
 use Database\Seeders\OrderAllocationSeeder;
@@ -155,6 +158,7 @@ class ReceivingRegistrarTest extends TestCase
     public function test_second_greige_receiving_on_same_po_uses_next_roll_code(): void
     {
         $this->seedBase();
+        $this->startAllLinesOfGreigePo(4);
 
         $qty = 50;
         $qtyTan = QtyHelper::tanCount($qty, null, true, 'KB-A');
@@ -186,5 +190,29 @@ class ReceivingRegistrarTest extends TestCase
         $this->assertContains('KB-A-PO-G-2606-001-01', $codes);
         $this->assertContains('KB-A-PO-G-2606-001-02', $codes);
         $this->assertCount(2, $codes);
+    }
+
+    /**
+     * 種データの生機発注の全明細に、発注反数ぶんの開始実績を付ける。
+     *
+     * 入荷の本体は開始実績が無い明細を受けない。既存の連番テストが登録できるための準備である。
+     *
+     * @param  int  $poId  生機発注の内部 ID
+     * @return void  開始登録と明細実績を足すだけ
+     */
+    private function startAllLinesOfGreigePo(int $poId): void
+    {
+        $order = PurchaseOrder::query()->with('lines')->findOrFail($poId);
+        $start = GreigeProductionStart::query()->create([
+            'request_id' => (string) Str::uuid(),
+            'purchase_order_id' => $order->id,
+        ]);
+        foreach ($order->lines as $line) {
+            GreigeProductionStartLine::query()->create([
+                'greige_production_start_id' => $start->id,
+                'purchase_order_line_id' => $line->id,
+                'qty_tan' => $line->qty_tan,
+            ]);
+        }
     }
 }

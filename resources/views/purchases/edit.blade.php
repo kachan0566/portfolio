@@ -26,7 +26,7 @@
 
     <div class="card form-card" style="max-width:none;">
         <div class="card__body">
-            <form action="{{ route('purchases.update', $purchase->id) }}" method="POST">
+            <form id="purchase-edit-form" action="{{ route('purchases.update', $purchase->id) }}" method="POST">
                 @csrf
                 @method('PUT')
 
@@ -48,12 +48,18 @@
                         <input class="input mono" type="text" readonly value="{{ strip_tags($qtyLabel) }}">
                     </div>
                     <div class="field">
-                        <label class="label" for="status">状態<span class="req">*</span></label>
-                        <select class="select" id="status" name="status" required>
-                            @foreach ($statuses as $key => $label)
-                                <option value="{{ $key }}" @selected(old('status', $purchase->status) === $key)>{{ $label }}</option>
-                            @endforeach
-                        </select>
+                        @if ($isGreige ?? false)
+                            <label class="label">状態</label>
+                            <input class="input" type="text" readonly value="{{ $statusDisplay }}">
+                            <input type="hidden" name="status" value="{{ $purchase->status }}">
+                        @else
+                            <label class="label" for="status">状態<span class="req">*</span></label>
+                            <select class="select" id="status" name="status" required>
+                                @foreach ($statuses as $key => $label)
+                                    <option value="{{ $key }}" @selected(old('status', $purchase->status) === $key)>{{ $label }}</option>
+                                @endforeach
+                            </select>
+                        @endif
                     </div>
                 </div>
 
@@ -122,67 +128,82 @@
                     </div>
                 @endif
 
-                @if (count($lineStageRows ?? []) > 1 && in_array($purchase->type, [\App\Support\Purchase\PurchaseOrderType::GREIGE, \App\Support\Purchase\PurchaseOrderType::PRODUCT], true))
-                    <div class="field">
-                        <label class="label">明細行ごとの生産工程</label>
-                        <div style="display:flex;flex-direction:column;gap:12px;">
-                            @foreach ($lineStageRows as $lineRow)
-                                <div style="border:1px solid var(--border);border-radius:8px;padding:12px;">
-                                    <div class="t-strong" style="margin-bottom:8px;">
-                                        行 {{ $lineRow['line_no'] }}: {{ $lineRow['sku'] }}
+                @unless ($isGreige ?? false)
+                    @if (count($lineStageRows ?? []) > 1 && $purchase->type === \App\Support\Purchase\PurchaseOrderType::PRODUCT)
+                        <div class="field">
+                            <label class="label">明細行ごとの生産工程</label>
+                            <div style="display:flex;flex-direction:column;gap:12px;">
+                                @foreach ($lineStageRows as $lineRow)
+                                    <div style="border:1px solid var(--border);border-radius:8px;padding:12px;">
+                                        <div class="t-strong" style="margin-bottom:8px;">
+                                            行 {{ $lineRow['line_no'] }}: {{ $lineRow['sku'] }}
+                                        </div>
+                                        @if ($lineRow['stage_editable'] && ($lineStageOptions ?? []) !== [])
+                                            <select class="select" name="line_stages[{{ $lineRow['id'] }}]" style="max-width:320px;">
+                                                <option value="">（未設定）</option>
+                                                @foreach ($lineStageOptions as $option)
+                                                    <option value="{{ $option }}" @selected($option === $lineRow['manual_stage'])>{{ $option }}</option>
+                                                @endforeach
+                                            </select>
+                                        @else
+                                            <input class="input" type="text" readonly value="{{ $lineRow['current_stage'] }}">
+                                            <p class="field-hint">入荷が始まっているため、この行の工程は自動表示のみです。</p>
+                                        @endif
                                     </div>
-                                    @if ($lineRow['stage_editable'] && ($lineStageOptions ?? []) !== [])
-                                        <select class="select" name="line_stages[{{ $lineRow['id'] }}]" style="max-width:320px;">
-                                            <option value="">（未設定）</option>
-                                            @foreach ($lineStageOptions as $option)
-                                                <option value="{{ $option }}" @selected($option === $lineRow['manual_stage'])>{{ $option }}</option>
-                                            @endforeach
-                                        </select>
-                                    @else
-                                        <input class="input" type="text" readonly value="{{ $lineRow['current_stage'] }}">
-                                        <p class="field-hint">入荷が始まっているため、この行の工程は自動表示のみです。</p>
-                                    @endif
-                                </div>
-                            @endforeach
-                        </div>
-                        <p class="field-hint" style="margin-top:8px;">
-                            @if ($purchase->type === \App\Support\Purchase\PurchaseOrderType::GREIGE)
-                                織工場から織編開始の連絡があった行だけ「織編機投入済」を選びます。糸入荷・生機出荷は入荷記録から自動で更新されます。
-                            @else
+                                @endforeach
+                            </div>
+                            <p class="field-hint" style="margin-top:8px;">
                                 染工場への投入連絡があった行だけ「染機投入済」を選びます。在庫中は入荷記録から自動で更新されます。
-                            @endif
-                        </p>
-                    </div>
-                @elseif ($manualStageEditable && $manualStageOptions !== [])
-                    <div class="field">
-                        <label class="label" for="stage">生産工程</label>
-                        <select class="select" id="stage" name="stage" style="max-width:320px;">
-                            <option value="">（未設定）</option>
-                            @foreach ($manualStageOptions as $option)
-                                <option value="{{ $option }}" @selected($option === $manualStage)>{{ $option }}</option>
-                            @endforeach
-                        </select>
-                        <p class="field-hint">
-                            @if ($purchase->type === \App\Support\Purchase\PurchaseOrderType::GREIGE)
-                                織工場から織編開始の連絡があったら「織編機投入済」を選びます。糸入荷・生機出荷は入荷記録から自動で更新されます。
-                            @else
+                            </p>
+                        </div>
+                    @elseif ($manualStageEditable && $manualStageOptions !== [])
+                        <div class="field">
+                            <label class="label" for="stage">生産工程</label>
+                            <select class="select" id="stage" name="stage" style="max-width:320px;">
+                                <option value="">（未設定）</option>
+                                @foreach ($manualStageOptions as $option)
+                                    <option value="{{ $option }}" @selected($option === $manualStage)>{{ $option }}</option>
+                                @endforeach
+                            </select>
+                            <p class="field-hint">
                                 染工場への投入連絡後に「染機投入済」を選びます。在庫中・出荷済は入荷記録から自動で更新されます。
-                            @endif
-                        </p>
-                    </div>
-                @elseif (in_array($purchase->type, [\App\Support\Purchase\PurchaseOrderType::GREIGE, \App\Support\Purchase\PurchaseOrderType::PRODUCT], true))
-                    <div class="field">
-                        <label class="label">生産工程</label>
-                        <input class="input" type="text" readonly value="{{ $purchase->stage }}">
-                        <p class="field-hint">入荷が始まっているため、工程は自動表示のみです。</p>
-                    </div>
-                @endif
+                            </p>
+                        </div>
+                    @elseif ($purchase->type === \App\Support\Purchase\PurchaseOrderType::PRODUCT)
+                        <div class="field">
+                            <label class="label">生産工程</label>
+                            <input class="input" type="text" readonly value="{{ $purchase->stage }}">
+                            <p class="field-hint">入荷が始まっているため、工程は自動表示のみです。</p>
+                        </div>
+                    @endif
 
-                <div class="actions">
-                    <button type="submit" class="btn btn-primary">@include('partials.ui.icon', ['name' => 'check']) 更新する</button>
-                    <a href="{{ route('purchases.show', $purchase->id) }}" class="btn btn-secondary">キャンセル</a>
-                </div>
+                    <div class="actions">
+                        <button type="submit" class="btn btn-primary">@include('partials.ui.icon', ['name' => 'check']) 更新する</button>
+                        <a href="{{ route('purchases.show', $purchase->id) }}" class="btn btn-secondary">キャンセル</a>
+                    </div>
+                @endunless
             </form>
+
+            @if ($isGreige ?? false)
+                <div class="actions" style="margin-top:16px;">
+                    @if ($showConfirmButton ?? false)
+                        <button type="submit" form="purchase-edit-form" class="btn btn-secondary" name="save_action" value="confirm">
+                            正式な発注にする
+                        </button>
+                    @endif
+                    @if ($showCancelButton ?? false)
+                        <form action="{{ route('purchases.destroy', $purchase->id) }}" method="POST" style="display:inline;">
+                            @csrf
+                            @method('DELETE')
+                            <button type="submit" class="btn btn-secondary">キャンセル</button>
+                        </form>
+                    @endif
+                    <button type="submit" form="purchase-edit-form" class="btn btn-primary" name="save_action" value="update">
+                        @include('partials.ui.icon', ['name' => 'check']) 更新する
+                    </button>
+                    <a href="{{ route('purchases.show', $purchase->id) }}" class="btn btn-secondary">詳細に戻る</a>
+                </div>
+            @endif
         </div>
     </div>
 @endsection

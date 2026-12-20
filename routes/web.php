@@ -7,6 +7,7 @@ use App\Http\Controllers\InventoryForecastController;
 use App\Http\Controllers\MaterialPriceController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductController;
+use App\Http\Controllers\GreigeProductionStartController;
 use App\Http\Controllers\PurchaseOrderController;
 use App\Http\Controllers\ReceivingController;
 use App\Http\Controllers\ReceivingLineController;
@@ -60,6 +61,10 @@ Route::post('/purchases/{purchase}/relink-order', [OrderController::class, 'reli
     ->name('purchases.relink-order');
 Route::patch('/purchases/{purchase}/arrival', [PurchaseOrderController::class, 'patchArrival'])
     ->name('purchases.patch-arrival');
+Route::get('/purchases/{purchase}/greige-production-start', [GreigeProductionStartController::class, 'create'])
+    ->name('purchases.greige-production-start.create');
+Route::post('/purchases/{purchase}/greige-production-start', [GreigeProductionStartController::class, 'store'])
+    ->name('purchases.greige-production-start.store');
 Route::resource('purchases', PurchaseOrderController::class);
 Route::get('/receivings', [ReceivingController::class, 'index'])->name('receivings.index');
 Route::get('/receivings/create', [ReceivingController::class, 'create'])->name('receivings.create');

@@ -2,10 +2,12 @@
 
 namespace Tests\Unit;
 
+use App\Models\Purchase\PurchaseOrder;
 use App\Services\Fabric\TanRollRecorder;
 use App\Support\Qty\FabricTanRoll;
 use App\Support\Inventory\GreigeInventory;
 use App\Support\Inventory\GreigeRoll;
+use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Qty\QtyHelper;
 use Database\Seeders\CostFoundationSeeder;
 use Database\Seeders\MasterCatalogSeeder;
@@ -67,6 +69,50 @@ class FabricTanRollTest extends TestCase
         $created = TanRollRecorder::recordWeavingCompletion(5, 'KB-T', 2, 198, '2026-06-20');
         $this->assertCount(2, $created);
         $this->assertSame(198.0, collect($created)->sum(fn ($roll) => FabricTanRoll::actualMeters($roll)));
+    }
+
+    /**
+     * 生機反のコードは、全発注リストではなく対象発注の code から付ける。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_record_weaving_from_lines_uses_single_purchase_order_code(): void
+    {
+        $po = PurchaseOrder::query()->where('code', 'PO-G-2606-002')->firstOrFail();
+
+        $created = TanRollRecorder::recordWeavingFromLines(
+            (int) $po->id,
+            'KB-T',
+            [['tan_qty' => 1.0, 'actual_qty_m' => 98.0]],
+            '2026-06-20',
+        );
+
+        $this->assertCount(1, $created);
+        $this->assertStringStartsWith('KB-T-'.$po->code.'-', $created[0]->code);
+    }
+
+    /**
+     * 製品反のコードも、対象発注の code から付ける。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_record_product_receiving_from_lines_uses_single_purchase_order_code(): void
+    {
+        $po = PurchaseOrder::query()
+            ->where('type', PurchaseOrderType::PRODUCT)
+            ->where('code', 'PO-2606-001')
+            ->firstOrFail();
+        $productId = (int) $po->lines()->value('product_id');
+
+        $created = TanRollRecorder::recordProductReceivingFromLines(
+            (int) $po->id,
+            $productId,
+            [['tan_qty' => 1.0, 'actual_qty_m' => 49.5]],
+            '2026-06-20',
+        );
+
+        $this->assertNotEmpty($created);
+        $this->assertStringContainsString('-'.$po->code.'-', $created[0]->code);
     }
 
     public function test_record_dyeing_completion_creates_product_rolls(): void

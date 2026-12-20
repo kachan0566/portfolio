@@ -4,6 +4,7 @@ namespace Tests\Feature\Purchase;
 
 use App\Models\Inventory\GreigeRoll;
 use App\Models\Inventory\ProductRoll;
+use App\Models\Master\Greige;
 use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Receiving\Receiving;
@@ -169,6 +170,72 @@ class PurchaseOrderShowTest extends TestCase
         $response->assertSee('生機品番', false);
         $response->assertSee('発注反数', false);
         $response->assertDontSee('反明細（織り上がり実測）', false);
+    }
+
+    /**
+     * 生機の保存メートルが0でも、明細ごとの反数 × m/反で発注数量KPIを出すことを確認する。
+     *
+     * @return void PHPUnit が成功／失敗を判定するため戻り値は使わない
+     */
+    public function test_greige_show_kpi_fills_meters_from_tan_when_qty_meters_is_zero(): void
+    {
+        $seed = PurchaseOrder::query()->where('code', 'PO-G-2606-001')->first();
+        $this->assertNotNull($seed);
+
+        $greigeA = Greige::query()->create([
+            'sku' => 'KB-KPI-A',
+            'name' => 'KPI用生機A',
+            'category' => '生地',
+            'unit' => '反',
+            'meters_per_tan' => 40,
+        ]);
+        $greigeB = Greige::query()->create([
+            'sku' => 'KB-KPI-B',
+            'name' => 'KPI用生機B',
+            'category' => '生地',
+            'unit' => '反',
+            'meters_per_tan' => 100,
+        ]);
+
+        $po = PurchaseOrder::query()->create([
+            'code' => 'PO-G-KPI-001',
+            'type' => PurchaseOrderType::GREIGE,
+            'status' => 'ordered',
+            'supplier_id' => $seed->supplier_id,
+            'ship_to_id' => $seed->ship_to_id,
+            'order_date' => '2026-12-01',
+            'due_date' => '2026-12-20',
+        ]);
+        PurchaseOrderLine::query()->create([
+            'purchase_order_id' => $po->id,
+            'line_no' => 1,
+            'greige_id' => $greigeA->id,
+            'qty_tan' => 10,
+            'meters_per_tan' => 40,
+            'qty_meters' => 0,
+        ]);
+        PurchaseOrderLine::query()->create([
+            'purchase_order_id' => $po->id,
+            'line_no' => 2,
+            'greige_id' => $greigeB->id,
+            'qty_tan' => 8,
+            'meters_per_tan' => 100,
+            'qty_meters' => 0,
+        ]);
+
+        $po = $po->fresh(['lines.greige']);
+        $display = $po->toDisplayObject();
+        $this->assertSame(18.0, (float) $display->qty_tan);
+        $this->assertSame(1200.0, (float) $display->qty_meters);
+
+        $lineRows = $po->toDisplayObjects();
+        $this->assertSame(400.0, (float) $lineRows[0]->qty_meters);
+        $this->assertSame(800.0, (float) $lineRows[1]->qty_meters);
+
+        $response = $this->get(route('purchases.show', $po->id));
+        $response->assertOk();
+        $response->assertSee('1,200m', false);
+        $response->assertDontSee('0反 / 0m', false);
     }
 
     public function test_yarn_show_displays_kg_columns(): void
