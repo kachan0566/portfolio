@@ -19,10 +19,12 @@ use App\Models\Recipe\GreigeRecipeLine;
 use App\Models\Yarn\YarnAllocation;
 use App\Models\Yarn\YarnStockMovement;
 use App\Services\Yarn\YarnStockMovementRecorder;
+use App\Support\Master\ShipToType;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 use App\Support\Yarn\YarnMovementReference;
 use App\Support\Yarn\YarnMovementType;
+use Database\Seeders\Concerns\EnablesGreigeStartReadiness;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -37,6 +39,8 @@ use RuntimeException;
  */
 class PerformanceVerifySeeder extends Seeder
 {
+    use EnablesGreigeStartReadiness;
+
     /** このシーダーだけが書いてよい接続先 */
     private const VERIFY_DATABASE = 'portfolio_verify';
 
@@ -123,18 +127,24 @@ class PerformanceVerifySeeder extends Seeder
     /**
      * 背景用の納品先を1件返す。無ければ作る。
      *
+     * 生機発注の画面は染工場（dyeing）だけ出す。既存が倉庫なら種別に直す。
+     *
      * @return ShipTo 性能測定用の納品先
      */
     private function firstOrCreateShipTo(): ShipTo
     {
         $existing = ShipTo::query()->where('name', '性能測定用納品先')->first();
         if ($existing !== null) {
-            return $existing;
+            if ($existing->type !== ShipToType::DYEING) {
+                $existing->update(['type' => ShipToType::DYEING]);
+            }
+
+            return $existing->refresh();
         }
 
         return ShipTo::query()->create([
             'name' => '性能測定用納品先',
-            'type' => 'warehouse',
+            'type' => ShipToType::DYEING,
         ]);
     }
 
@@ -364,6 +374,7 @@ class PerformanceVerifySeeder extends Seeder
         $yarnSkus = [];
         for ($i = 1; $i <= self::MEASUREMENT_RUNS; $i++) {
             $yarnSkus[] = 'Y-NFS-'.$i;
+            $yarnSkus[] = 'Y-NFR-'.$i;
         }
         $yarnIds = Material::query()->whereIn('sku', $yarnSkus)->pluck('id')->all();
         $receivingLineIds = ReceivingLine::query()
@@ -490,6 +501,7 @@ class PerformanceVerifySeeder extends Seeder
             foreach ($order->lines as $line) {
                 $this->addStart($order, $line, '4.00');
             }
+            $this->enableRemainingProductionStart($order, 'Y-NFR-'.$run, '性能入荷用糸'.$run);
         }
     }
 

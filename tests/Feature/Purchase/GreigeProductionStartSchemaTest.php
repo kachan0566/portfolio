@@ -445,7 +445,7 @@ class GreigeProductionStartSchemaTest extends TestCase
         ]);
         $shipToId = (int) DB::table('ship_tos')->insertGetId([
             'name' => 'テスト納品先',
-            'type' => 'warehouse',
+            'type' => 'dyeing',
         ]);
 
         return [

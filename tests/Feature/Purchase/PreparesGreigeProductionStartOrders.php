@@ -13,6 +13,7 @@ use App\Models\Purchase\PurchaseOrder;
 use App\Models\Purchase\PurchaseOrderLine;
 use App\Models\Receiving\Receiving;
 use App\Models\Receiving\ReceivingLine;
+use App\Support\Master\ShipToType;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 
@@ -86,7 +87,7 @@ trait PreparesGreigeProductionStartOrders
         ]);
         $shipTo = ShipTo::query()->create([
             'name' => 'テスト納品先',
-            'type' => 'warehouse',
+            'type' => ShipToType::DYEING,
         ]);
         $order = PurchaseOrder::query()->create([
             'code' => 'PO-S2-'.bin2hex(random_bytes(4)),

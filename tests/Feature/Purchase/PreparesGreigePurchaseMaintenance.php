@@ -16,6 +16,7 @@ use App\Models\Receiving\ReceivingLine;
 use App\Models\Yarn\YarnAllocation;
 use App\Models\Yarn\YarnStockMovement;
 use App\Services\Yarn\YarnStockMovementRecorder;
+use App\Support\Master\ShipToType;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 use Illuminate\Testing\TestResponse;
@@ -127,13 +128,13 @@ trait PreparesGreigePurchaseMaintenance
             ['name' => 'テスト加工場', 'type' => 'weaving'],
         );
         $shipTo = ShipTo::query()->firstOrCreate(
-            ['name' => 'テスト納品先', 'type' => 'warehouse'],
+            ['name' => 'テスト納品先', 'type' => ShipToType::DYEING],
         );
         $supplierB = Supplier::query()->firstOrCreate(
             ['name' => 'テスト加工場B', 'type' => 'weaving'],
         );
         $shipToB = ShipTo::query()->firstOrCreate(
-            ['name' => 'テスト納品先B', 'type' => 'warehouse'],
+            ['name' => 'テスト納品先B', 'type' => ShipToType::DYEING],
         );
         $greigeSku = $overrides['greige_sku'] ?? 'G-S5-01';
         $yarnSku = $overrides['yarn_sku'] ?? 'Y-S5-01';

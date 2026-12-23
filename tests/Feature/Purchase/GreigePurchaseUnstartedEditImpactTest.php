@@ -13,6 +13,7 @@ use App\Models\Recipe\GreigeRecipe;
 use App\Models\Recipe\GreigeRecipeLine;
 use App\Models\Yarn\YarnAllocation;
 use App\Services\Yarn\YarnStockMovementRecorder;
+use App\Support\Master\ShipToType;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -151,7 +152,7 @@ class GreigePurchaseUnstartedEditImpactTest extends TestCase
             ['name' => 'テスト加工場', 'type' => 'weaving'],
         );
         $shipTo = ShipTo::query()->firstOrCreate(
-            ['name' => 'テスト納品先', 'type' => 'warehouse'],
+            ['name' => 'テスト納品先', 'type' => ShipToType::DYEING],
         );
         $greige = Greige::query()->create([
             'sku' => 'G-R05-01',

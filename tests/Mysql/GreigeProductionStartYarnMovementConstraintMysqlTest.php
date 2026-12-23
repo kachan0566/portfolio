@@ -478,7 +478,7 @@ class GreigeProductionStartYarnMovementConstraintMysqlTest extends TestCase
         ]);
         $shipToId = (int) DB::table('ship_tos')->insertGetId([
             'name' => 'テスト納品先',
-            'type' => 'warehouse',
+            'type' => 'dyeing',
         ]);
 
         return (int) DB::table('purchase_orders')->insertGetId([
