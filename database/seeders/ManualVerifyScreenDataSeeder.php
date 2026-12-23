@@ -16,8 +16,10 @@ use App\Models\Recipe\GreigeRecipe;
 use App\Models\Recipe\GreigeRecipeLine;
 use App\Models\Yarn\YarnAllocation;
 use App\Services\Yarn\YarnStockMovementRecorder;
+use App\Support\Master\ShipToType;
 use App\Support\Purchase\PurchaseOrderStatus;
 use App\Support\Purchase\PurchaseOrderType;
+use Database\Seeders\Concerns\EnablesGreigeStartReadiness;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -29,6 +31,8 @@ use RuntimeException;
  */
 class ManualVerifyScreenDataSeeder extends Seeder
 {
+    use EnablesGreigeStartReadiness;
+
     /** このシーダーだけが書いてよい接続先 */
     private const VERIFY_DATABASE = 'portfolio_verify';
 
@@ -47,7 +51,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
         ]);
         $shipTo = ShipTo::query()->create([
             'name' => 'テスト納品先',
-            'type' => 'warehouse',
+            'type' => ShipToType::DYEING,
         ]);
 
         $this->makeBase($supplier, $shipTo);
@@ -117,6 +121,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
         $yarn = $this->createYarn('Y-MAN-MIX', '混在用糸');
         $this->attachRecipe($order->lines[0]->greige, $yarn, 0.2000, 0.2500);
         $this->attachRecipe($order->lines[1]->greige, $yarn, 0.2000, 0.2500);
+        $this->attachRecipe($order->lines[2]->greige, $yarn, 0.2000, 0.2500);
         $this->addStock($yarn, 10000.000);
         $this->addAllocation($order, $yarn, 10000.000);
     }
@@ -257,16 +262,19 @@ class ManualVerifyScreenDataSeeder extends Seeder
         $this->addReceiving($mix->lines[0], '2.00');
         $this->addReceiving($mix->lines[2], '3.00');
         $this->addReceiving($mix->lines[3], '2.00');
+        $this->enableRemainingProductionStart($mix, 'Y-MAN-RCV-MIX', '入荷混在用糸');
 
         $none = $this->createGreigeOrder($supplier, $shipTo, 'PO-MAN-WAIT-NONE', [
             ['sku' => 'KB-MAN-WAIT-NONE', 'qty_tan' => '10.00', 'meters' => 100],
         ], '手動10。開始なし。待ち一覧に出ない');
+        $this->enableRemainingProductionStart($none, 'Y-MAN-WAIT-NONE', '開始なし確認用糸');
 
         $full = $this->createGreigeOrder($supplier, $shipTo, 'PO-MAN-WAIT-FULL', [
             ['sku' => 'KB-MAN-WAIT-FULL', 'qty_tan' => '10.00', 'meters' => 100, 'received_qty_tan' => '4.00'],
         ], '手動10。開始4.00・入荷4.00。待ち一覧に出ない');
         $this->addStart($full, $full->lines[0], '4.00');
         $this->addReceiving($full->lines[0], '4.00');
+        $this->enableRemainingProductionStart($full, 'Y-MAN-WAIT-FULL', '入荷済確認用糸');
     }
 
     /**
@@ -283,6 +291,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
             ['sku' => 'KB-MAN-NS-B', 'qty_tan' => '8.00', 'meters' => 100],
         ], '手動11。Aは開始4.00で入荷可。Bは開始なしで—');
         $this->addStart($noStart, $noStart->lines[0], '4.00');
+        $this->enableRemainingProductionStart($noStart, 'Y-MAN-NS', '開始なし明細用糸');
 
         $this->createStartedReceivable($supplier, $shipTo, 'PO-MAN-RCV-LIM2', 'KB-MAN-LIM2', '手動12。開始4.00。先に2.00入荷してから4.00を送り「2反以下」');
         $this->createStartedReceivable($supplier, $shipTo, 'PO-MAN-RCV-LIM0', 'KB-MAN-LIM0', '手動12。開始4.00。先に4.00入荷してから4.00を送り「0反以下」');
@@ -339,6 +348,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
         foreach ($recv->lines as $line) {
             $this->addStart($recv, $line, '4.00');
         }
+        $this->enableRemainingProductionStart($recv, 'Y-MAN-N3R', '性能入荷用糸');
     }
 
     /**
@@ -349,7 +359,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
      * @param  string  $code  発注番号
      * @param  string  $sku  生機品番
      * @param  string  $memo  一覧メモ
-     * @return PurchaseOrder  保存した発注
+     * @return PurchaseOrder 保存した発注
      */
     private function createStartedReceivable(
         Supplier $supplier,
@@ -362,6 +372,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
             ['sku' => $sku, 'qty_tan' => '10.00', 'meters' => 100],
         ], $memo);
         $this->addStart($order, $order->lines[0], '4.00');
+        $this->enableRemainingProductionStart($order, 'Y-'.$sku, '入荷確認用糸 '.$sku);
 
         return $order;
     }
@@ -374,7 +385,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
      * @param  string  $code  発注番号（30文字以内）
      * @param  list<array{sku: string, qty_tan: string, meters: int, received_qty_tan?: string}>  $lines  明細
      * @param  string  $memo  入荷予定メモ（一覧で見分け用）
-     * @return PurchaseOrder  明細と生機を読み込んだ発注
+     * @return PurchaseOrder 明細と生機を読み込んだ発注
      */
     private function createGreigeOrder(
         Supplier $supplier,
@@ -420,7 +431,7 @@ class ManualVerifyScreenDataSeeder extends Seeder
      *
      * @param  string  $sku  糸品番
      * @param  string  $name  表示名
-     * @return Material  保存した糸
+     * @return Material 保存した糸
      */
     private function createYarn(string $sku, string $name): Material
     {

@@ -132,7 +132,7 @@ class GreigeProductionStartModelTest extends TestCase
         ]);
         $shipTo = ShipTo::query()->create([
             'name' => 'テスト納品先',
-            'type' => 'warehouse',
+            'type' => 'dyeing',
         ]);
         $purchaseOrder = PurchaseOrder::query()->create([
             'code' => 'PO-S1-001',
